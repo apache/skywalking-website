@@ -35,7 +35,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   <meta itemprop="description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
 Scrape source — the FODC proxy. In a cluster deployment, metrics are collected by scraping the FODC proxy /metrics endpoint (see FODC overview), which is the single Prometheus scrape target. The proxy aggregates every BanyanDB node’s metrics and adds per-node identity labels, so all the PromQL below is written for that scheme:
 $job — the Prometheus scrape job for the FODC proxy. $role — the node role, matched via the container_name label (liaison or data). $pod — a BanyanDB node, matched via the pod_name label (the full node identity, e.g. banyandb-data-hot-0). Because the proxy is the only target, the Prometheus-synthesized instance, job, and up labels describe the proxy, not individual BanyanDB nodes — use $role / $pod to scope a query to a node. Original BanyanDB labels (group, kind, method, service, path, operation, remote_node, …) are preserved on every sample. $__rate_interval is the Grafana rate-interval variable. Every expression below carries the {job=~&#34;$job&#34;, container_name=~&#34;$role&#34;, pod_name=~&#34;$pod&#34;} selector; a few liaison-only metrics (the write queue and its sync loop) are pinned with the literal container_name=&#34;liaison&#34; instead.">
-  <meta itemprop="wordCount" content="6359">
+  <meta itemprop="wordCount" content="6305">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Metrics">
   <meta name="twitter:description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
@@ -2326,7 +2326,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: e196883</div>
+                  <div class="commit-id">Commit Id: 11412e8</div>
                 
 
 
@@ -3013,9 +3013,10 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
 <p><strong>Expression1 (measure)</strong>: <code>sum(banyandb_measure_inverted_index_total_doc_count{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) by (group)</code>
 <strong>Expression2 (stream)</strong>: <code>sum(banyandb_stream_storage_inverted_index_total_doc_count{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) by (group)</code>
 <strong>Expression3 (trace)</strong>: <code>sum(banyandb_trace_storage_inverted_index_total_doc_count{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;, group=~&quot;$group&quot;}) by (group)</code></p>
-<h3 id="current-series-count">Current Series Count</h3>
-<p><code>banyandb_measure_series_count</code>, <code>banyandb_stream_storage_series_count</code> and <code>banyandb_trace_storage_series_count</code> (label <code>group</code>) report the series count of the segment that covers the node&rsquo;s latest write time, on data and standalone nodes (a liaison does not report them). A segment created ahead of time is not counted. The value is 0 when no segment covers that time, when the node has not seen a write since it started, or when that segment is closed. A new segment starts empty and its series are indexed again as they are written, so the value restarts from 0 on every rotation. <code>banyandb_measure_series_count_previous</code>, <code>banyandb_stream_storage_series_count_previous</code> and <code>banyandb_trace_storage_series_count_previous</code> report the series count of the segment right before that one (the closest earlier segment, even if not adjacent in time), read from disk without reopening it when it is closed. They are 0 when there is no such segment. Series only accumulate within a segment, so <code>series_count_previous</code> is the final size of the last complete segment. To alert on abnormal growth, compare the two and require a minimum size so that small groups do not fire: <code>series_count / series_count_previous &gt; 1.2 and series_count_previous &gt; 1000</code>. The ratio does not depend on the segment interval, and the 0 values after a rotation do not trigger it.</p>
-<p><strong>Expression</strong>: <code>max by (group) (banyandb_measure_series_count{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;})</code> (and the stream and trace names above)</p>
+<h3 id="active-series">Active Series</h3>
+<p>The number of distinct series written per <code>group</code> in the last complete UTC hour, for measures and streams. <code>active_series</code> (labels <code>group</code> and <code>shard</code>) is a HyperLogLog estimate reported by liaison and standalone nodes; data nodes do not report it. Each (group, shard) is written through one liaison, so take the maximum per shard and sum the shards. Traces, Top-N result measures and imported data are not counted. The value changes once an hour, and the hours are cut by when a write arrives, not by its data timestamp. A (group, shard) has no sample for the hour in which the node started, for the hour in which the group&rsquo;s shard count changed and the hour after, and when the previous hour had no writes. The hour in which the writing liaisons change (a liaison is added, removed or restarted) can read low.</p>
+<p><strong>Expression1 (measure)</strong>: <code>sum by (group) (max by (group, shard) (banyandb_measure_active_series{job=~&quot;$job&quot;}))</code>
+<strong>Expression2 (stream)</strong>: <code>sum by (group) (max by (group, shard) (banyandb_stream_storage_active_series{job=~&quot;$job&quot;}))</code></p>
 <h3 id="stream-tst-write-rate">Stream tst: Write Rate</h3>
 <p>Write rate into the stream <strong>time-series-table (tst) inverted index</strong> (the per-element index, distinct from the series index above), per <code>group</code>.</p>
 <p><strong>Expression</strong>: <code>sum(rate(banyandb_stream_tst_inverted_index_total_updates{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}[$__rate_interval])) by (group)</code></p>
@@ -3288,7 +3289,7 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
             <li><a href="#series-write-rate">Series Write Rate</a></li>
             <li><a href="#series-term-search-rate">Series Term Search Rate</a></li>
             <li><a href="#total-series">Total Series</a></li>
-            <li><a href="#current-series-count">Current Series Count</a></li>
+            <li><a href="#active-series">Active Series</a></li>
             <li><a href="#stream-tst-write-rate">Stream tst: Write Rate</a></li>
             <li><a href="#stream-tst-term-search-rate">Stream tst: Term Search Rate</a></li>
             <li><a href="#stream-tst-total-documents">Stream tst: Total Documents</a></li>
@@ -3420,6 +3421,8 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
 
     </div>
     
+
+
 
 
 
