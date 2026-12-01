@@ -35,7 +35,7 @@ The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate 
   <meta itemprop="description" content="Revision Gates The barrier RPCs let clients block on propagation. The revision gates let clients send a write or query that fails fast when the schema view does not align. Both surfaces use the same mod_revision value the server returned on the originating Create/Update.
 This page describes the three places a revision matters at request time:
 The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate (group_mod_revisions on QueryRequest) The time-range clamp driven by created_at It also covers the tombstone invariant that gates Create after a delete.">
-  <meta itemprop="wordCount" content="1025">
+  <meta itemprop="wordCount" content="1265">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Revision Gates">
   <meta name="twitter:description" content="Revision Gates The barrier RPCs let clients block on propagation. The revision gates let clients send a write or query that fails fast when the schema view does not align. Both surfaces use the same mod_revision value the server returned on the originating Create/Update.
@@ -2326,7 +2326,7 @@ The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 11412e8</div>
+                  <div class="commit-id">Commit Id: e785c5b</div>
                 
 
 
@@ -2500,7 +2500,8 @@ The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate 
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#1f2328">}</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span><span style="color:#fff">
 </span></span></span></code></pre></div><h2 id="time-range-clamp">Time-range clamp</h2>
-<p>Queries whose <code>time_range.start</code> falls before a schema&rsquo;s <code>created_at</code> are silently clamped:</p>
+<p>The creation-time boundary supports schema-aware queries during online schema changes, such as adding a schema or deleting and recreating one while the cluster is serving traffic. It is opt-in through a non-empty <code>group_mod_revisions</code> map; the server does not independently detect whether an online change is in progress.</p>
+<p>For Stream, Measure, and Trace queries that opt in and pass the revision gate, a requested start before the schema&rsquo;s <code>created_at</code> is silently clamped:</p>
 <pre tabindex="0"><code>effective_start = max(request.time_range.start, schema.created_at)
 </code></pre><p>For a multi-group query, the server uses the <strong>maximum</strong> <code>created_at</code> across the queried groups, so the result set never reaches into a window before any of the participating schemas existed.</p>
 <table>
@@ -2529,11 +2530,34 @@ The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate 
       </tr>
   </tbody>
 </table>
-<p>The clamp is <strong>opt-in</strong> by virtue of <code>group_mod_revisions</code>. If a query does not specify any per-group revision, the server does not invoke the clamp at all — pre-existing queries that do not yet know about the gate continue to behave as before. This protects bydbctl and other tools that may issue queries without schema awareness.</p>
+<p>The clamp is <strong>opt-in</strong> by virtue of <code>group_mod_revisions</code>. With an omitted or empty map, the server does not invoke this clamp. This preserves historical-data queries from clients such as bydbctl that do not opt into schema revision handling.</p>
+<p>The trigger is the presence of entries in the map, not their revision values. A zero value skips revision validation for that group, but a non-empty map still enables the clamp. The creation boundary is collected across the queried groups, including groups omitted from the map.</p>
+<p><code>created_at</code> identifies the beginning of a schema&rsquo;s lifetime. An ordinary update preserves it and advances <code>updated_at</code> and the modification revision instead. Sending <code>group_mod_revisions</code> does not change either timestamp. Deleting and recreating a schema starts a new lifetime; using <code>updated_at</code> as the query boundary would incorrectly hide earlier data after every ordinary update.</p>
+<h3 id="example-online-re-create-and-historical-queries">Example: online re-create and historical queries</h3>
+<p>Suppose a stream is recreated at <code>10:05</code>, and a client explicitly requests the window <code>09:00–11:00</code>:</p>
+<table>
+  <thead>
+      <tr>
+          <th>Request</th>
+          <th>Creation-time behavior</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>Non-empty <code>group_mod_revisions</code>, revision gate passes</td>
+          <td>The effective window starts at <code>10:05</code></td>
+      </tr>
+      <tr>
+          <td>Omitted or empty <code>group_mod_revisions</code></td>
+          <td>This clamp leaves the requested window at <code>09:00–11:00</code></td>
+      </tr>
+  </tbody>
+</table>
+<p>If the recreated schema is updated at <code>10:30</code>, its <code>created_at</code> stays at <code>10:05</code>. A revision-aware query using the current revision still starts at <code>10:05</code>, not <code>10:30</code>. Skipping the clamp does not restore deleted or expired data; normal storage and query rules still apply.</p>
 <h3 id="when-the-clamp-matters">When the clamp matters</h3>
 <ul>
-<li>A schema was deleted and recreated with the same name (delete-then-recreate). A query that asks for the previous month must not return data from before the new schema&rsquo;s <code>created_at</code>. The clamp guarantees this without requiring the client to know about the delete.</li>
-<li>A new measure was added today. A dashboard that asks for &ldquo;last 7 days&rdquo; gets data from today onward; no fabricated zeroes for the six days before the schema existed.</li>
+<li>A schema was deleted and recreated with the same name (delete-then-recreate). A query that asks for the previous month must not return data from before the new schema&rsquo;s <code>created_at</code>. A query that opts in to revision handling gets this boundary without needing the delete timestamp.</li>
+<li>A new measure was added today. A dashboard that opts in to revision handling and asks for &ldquo;last 7 days&rdquo; gets data from today onward; no fabricated zeroes for the six days before the schema existed.</li>
 </ul>
 <h2 id="tombstone-invariant-for-re-create">Tombstone invariant for re-create</h2>
 <p>When a schema is deleted, the server retains a tombstone with <code>delete_time</code> (Unix nanoseconds). A subsequent <code>Create</code> for the same key is rejected with gRPC status <code>codes.InvalidArgument</code> and message <code>&quot;updated_at_before_tombstone&quot;</code> if:</p>
@@ -2602,6 +2626,7 @@ The write-path gate (Metadata.mod_revision on WriteRequest) The query-path gate 
         </li>
         <li><a href="#time-range-clamp">Time-range clamp</a>
           <ul>
+            <li><a href="#example-online-re-create-and-historical-queries">Example: online re-create and historical queries</a></li>
             <li><a href="#when-the-clamp-matters">When the clamp matters</a></li>
           </ul>
         </li>
