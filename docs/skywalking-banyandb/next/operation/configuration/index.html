@@ -33,7 +33,7 @@ BanyanDB supports both absolute and relative paths for directory and file config
   <meta itemprop="name" content="Configuration">
   <meta itemprop="description" content="Configuration BanyanD is the BanyanDB server. There are two ways to configure BanyanD: using a bootstrap flag or using environment variables. The environment variable name has a prefix BYDB_ followed by the flag name in uppercase. For example, the flag --port can be set using the environment variable BYDB_PORT.
 BanyanDB supports both absolute and relative paths for directory and file configurations (such as data directories, TLS certificates, keys, etc.). Relative paths are resolved against the current working directory where the BanyanD process is started. Available as of v0.10.0.">
-  <meta itemprop="wordCount" content="3794">
+  <meta itemprop="wordCount" content="4064">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Configuration">
   <meta name="twitter:description" content="Configuration BanyanD is the BanyanDB server. There are two ways to configure BanyanD: using a bootstrap flag or using environment variables. The environment variable name has a prefix BYDB_ followed by the flag name in uppercase. For example, the flag --port can be set using the environment variable BYDB_PORT.
@@ -2323,7 +2323,7 @@ BanyanDB supports both absolute and relative paths for directory and file config
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: ad7e1fc</div>
+                  <div class="commit-id">Commit Id: 25c9829</div>
                 
 
 
@@ -2455,6 +2455,43 @@ BanyanDB supports both absolute and relative paths for directory and file config
 <li><code>--bydbql-prepared-cache-size int</code>: Max number of prepared BydbQL statements cached on the query path; <code>0</code> disables the cache (default: 4000).</li>
 <li><code>--bydbql-prepared-cache-max-bytes int</code>: Max total estimated size (in bytes) of the cached prepared statements; <code>0</code> removes the byte bound (default: 10485760, i.e. 10MiB).</li>
 </ul>
+<h4 id="compiled-plan-cache">Compiled-plan cache</h4>
+<p>The liaison also reuses immutable compiled plans for parameterized measure BydbQL queries. Compiled-plan reuse is enabled automatically and has no public cache-limit or compilation-concurrency flags. The prepared-statement cache above remains separately configurable.</p>
+<p>The compiled-plan limits are calculated once during startup, after the memory protector initializes. The compiled-plan byte ceiling is <code>max(1, protectorMemoryLimit / 64)</code>, and the plan-count ceiling is <code>max(1, cacheMaxBytes / 16384)</code>. Integer division rounds down. With an active protector, the byte ceiling is approximately 1.56% of its memory limit, equivalent to one sixteenth of its query-pool capacity. If the protector is disabled or unavailable, the cache uses a finite 4 MiB byte ceiling independently of the query pool&rsquo;s host-memory fallback.</p>
+<table>
+  <thead>
+      <tr>
+          <th>Protector memory limit</th>
+          <th style="text-align: right">Compiled-plan byte ceiling</th>
+          <th style="text-align: right">Plan-count ceiling</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>256 MiB</td>
+          <td style="text-align: right">4 MiB</td>
+          <td style="text-align: right">256</td>
+      </tr>
+      <tr>
+          <td>1 GiB</td>
+          <td style="text-align: right">16 MiB</td>
+          <td style="text-align: right">1,024</td>
+      </tr>
+      <tr>
+          <td>4 GiB</td>
+          <td style="text-align: right">64 MiB</td>
+          <td style="text-align: right">4,096</td>
+      </tr>
+      <tr>
+          <td>Disabled or unavailable</td>
+          <td style="text-align: right">4 MiB</td>
+          <td style="text-align: right">256</td>
+      </tr>
+  </tbody>
+</table>
+<p>Both ceilings include evicted plans still held by active queries. The 16 KiB divisor sets the count ceiling; the byte ceiling is enforced using each plan&rsquo;s estimated retained memory. Oversized plans execute uncached. The same byte ceiling separately bounds shared-compilation bookkeeping. Compilation work continues to reserve memory from the shared query budget.</p>
+<p>Internal limits allow four concurrent compilations and track up to 64 distinct shared compilations, including those waiting for a compilation slot. Repeated requests for the same query can join an existing compilation. When shared-work admission is full, a new distinct query compiles uncached through the same four slots; the tracked-work limit does not bound the total number of waiting requests. Cache activity is visible through the <code>bydbql_plan_*</code> metrics described in the <a href="../../interacting/bydbql#57-compiled-plan-cache">BydbQL reference</a>.</p>
+<h4 id="query-diagnostics">Query diagnostics</h4>
 <p>These flags surface the queries behind cache misses and slow responses without exposing high-cardinality query text as metric labels: Prometheus gets only two counters (<code>bydbql_prepared_cache_total{result=&quot;miss&quot;}</code> and <code>bydbql_slow_query_total</code>), while the specific hot queries are logged.</p>
 <ul>
 <li>
