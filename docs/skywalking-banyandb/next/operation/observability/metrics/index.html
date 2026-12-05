@@ -35,7 +35,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   <meta itemprop="description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
 Scrape source — the FODC proxy. In a cluster deployment, metrics are collected by scraping the FODC proxy /metrics endpoint (see FODC overview), which is the single Prometheus scrape target. The proxy aggregates every BanyanDB node’s metrics and adds per-node identity labels, so all the PromQL below is written for that scheme:
 $job — the Prometheus scrape job for the FODC proxy. $role — the node role, matched via the container_name label (liaison or data). $pod — a BanyanDB node, matched via the pod_name label (the full node identity, e.g. banyandb-data-hot-0). Because the proxy is the only target, the Prometheus-synthesized instance, job, and up labels describe the proxy, not individual BanyanDB nodes — use $role / $pod to scope a query to a node. Original BanyanDB labels (group, kind, method, service, path, operation, remote_node, …) are preserved on every sample. $__rate_interval is the Grafana rate-interval variable. Every expression below carries the {job=~&#34;$job&#34;, container_name=~&#34;$role&#34;, pod_name=~&#34;$pod&#34;} selector; a few liaison-only metrics (the write queue and its sync loop) are pinned with the literal container_name=&#34;liaison&#34; instead.">
-  <meta itemprop="wordCount" content="6305">
+  <meta itemprop="wordCount" content="6606">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Metrics">
   <meta name="twitter:description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
@@ -2326,7 +2326,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 3107fc5</div>
+                  <div class="commit-id">Commit Id: 68413fc</div>
                 
 
 
@@ -2415,7 +2415,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
 <p>The total number of CPU cores available to the selected nodes: the sum of each node&rsquo;s <code>banyandb_system_cpu_limit_cores</code>, which comes from <code>GOMAXPROCS</code>. It follows the container&rsquo;s cgroup CPU quota, but setting the <code>GOMAXPROCS</code> environment variable overrides the quota-derived value.</p>
 <p><strong>Expression</strong>: <code>sum(banyandb_system_cpu_limit_cores{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;})</code></p>
 <h3 id="total-memory-used">Total Memory Used</h3>
-<p>The total resident memory used across the selected nodes, in bytes.</p>
+<p>The total resident memory (RSS) of the selected BanyanDB processes, in bytes. This is the processes&rsquo; own memory, not the host&rsquo;s, so adding nodes together gives a meaningful total.</p>
 <p><strong>Expression</strong>: <code>sum(process_resident_memory_bytes{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;})</code></p>
 <h3 id="total-disk-used">Total Disk Used</h3>
 <p>The total disk space used across the selected nodes, in bytes (summed over all storage paths). See <strong>Resources → Disk Usage %</strong> for the used/total percentage and <strong>Disk by Path</strong> for the per-path breakdown.</p>
@@ -2429,7 +2429,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
 <li>Uptime — <code>banyandb_system_up_time{…}</code></li>
 <li>CPU (cores) — <code>sum(rate(process_cpu_seconds_total{…}[$__rate_interval])) by (pod_name)</code></li>
 <li>RSS — <code>sum(process_resident_memory_bytes{…}) by (pod_name)</code></li>
-<li>Memory % — <code>max(banyandb_system_memory_state{…, kind=&quot;used_percent&quot;}) by (pod_name)</code></li>
+<li>Host Mem % — <code>max(banyandb_system_memory_state{…, kind=&quot;used_percent&quot;}) by (pod_name)</code> (the host&rsquo;s memory, see <strong>Host Memory %</strong>)</li>
 <li>Disk % — <code>max by (pod_name) (banyandb_system_disk{…, kind=&quot;used_percent&quot;})</code></li>
 </ul>
 <h2 id="resources">Resources</h2>
@@ -2440,9 +2440,28 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
 <h3 id="rss-memory">RSS Memory</h3>
 <p>Resident set size per node, in bytes. The peak over the rate interval is used so transient spikes are not hidden.</p>
 <p><strong>Expression</strong>: <code>max by (pod_name) (max_over_time(process_resident_memory_bytes{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}[$__rate_interval]))</code></p>
-<h3 id="system-memory-">System Memory %</h3>
-<p>The fraction of host memory used per node. As process memory approaches the memory protector limit (<code>--allowed-percent</code>, default 75% of the cgroup limit), query execution is throttled, so high memory surfaces as query slowdown first.</p>
+<h3 id="host-memory-">Host Memory %</h3>
+<p>The fraction of the <strong>host</strong> (machine) memory in use, per node. <code>banyandb_system_memory_state</code> (<code>kind</code> is <code>total</code>, <code>used</code> or <code>used_percent</code>) reads the memory of the machine the pod runs on, not the pod&rsquo;s memory limit. Two things follow:</p>
+<ul>
+<li>It does not show how close a pod is to its own limit. Use <strong>Memory vs Container Limit</strong> and <strong>Memory Protector Usage %</strong> below for that.</li>
+<li>Pods on the same host report the same value, so do not <code>sum</code> it across pods: the total counts the host once per pod.</li>
+</ul>
 <p><strong>Expression</strong>: <code>max(banyandb_system_memory_state{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;, kind=&quot;used_percent&quot;}) by (pod_name)</code></p>
+<h3 id="memory-vs-container-limit">Memory vs Container Limit</h3>
+<p>Each pod&rsquo;s memory against its limits, in bytes:</p>
+<ul>
+<li><code>used</code> — <code>banyandb_memory_protector_usage</code>: the Go runtime memory (heap, stacks and runtime metadata) the memory protector tracks.</li>
+<li><code>RSS</code> — <code>process_resident_memory_bytes</code>: the process resident memory.</li>
+<li><code>protector limit</code> — <code>banyandb_memory_protector_limit</code>: the memory the protector allows, which is <code>--allowed-percent</code> (default 75%) of the container limit, or <code>--allowed-bytes</code> when that is set.</li>
+<li><code>container limit</code> — <code>banyandb_memory_protector_cgroup_limit_bytes</code>: the pod&rsquo;s memory limit. It is <code>0</code> when there is no container limit or it cannot be read, and the series is then hidden.</li>
+</ul>
+<p><strong>Expression1 (used)</strong>: <code>max by (pod_name) (banyandb_memory_protector_usage{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;})</code>
+<strong>Expression2 (RSS)</strong>: <code>max by (pod_name) (process_resident_memory_bytes{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;})</code>
+<strong>Expression3 (protector limit)</strong>: <code>max by (pod_name) (banyandb_memory_protector_limit{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) &gt; 0</code>
+<strong>Expression4 (container limit)</strong>: <code>max by (pod_name) (banyandb_memory_protector_cgroup_limit_bytes{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) &gt; 0</code></p>
+<h3 id="memory-protector-usage-">Memory Protector Usage %</h3>
+<p>The memory the protector tracks as a fraction of the protector limit, per pod. As it approaches 100%, query execution is throttled, so high values show up as slow or failing queries first. Pods whose limit is <code>0</code> (no container limit, or the protector is disabled) are not shown.</p>
+<p><strong>Expression</strong>: <code>max by (pod_name) (banyandb_memory_protector_usage{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) / (max by (pod_name) (banyandb_memory_protector_limit{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;}) &gt; 0)</code></p>
 <h3 id="disk-usage-">Disk Usage %</h3>
 <p>The fraction of disk used per node (the fullest storage path). BanyanDB rejects writes with <code>STATUS_DISK_FULL</code> once usage crosses the disk-full threshold (default 95%), so alert well before that — commonly at ~80–85%. The threshold is configurable: a liaison uses <code>--measure-max-disk-usage-percent</code>, <code>--stream-max-disk-usage-percent</code> and <code>--trace-max-disk-usage-percent</code>, while a data or standalone node uses <code>--measure-retention-high-watermark</code>, <code>--stream-retention-high-watermark</code> and <code>--trace-retention-high-watermark</code> (forced retention starts deleting segments there).</p>
 <p><strong>Expression</strong>: <code>max by (pod_name) (banyandb_system_disk{job=~&quot;$job&quot;, container_name=~&quot;$role&quot;, pod_name=~&quot;$pod&quot;, kind=&quot;used_percent&quot;})</code></p>
@@ -2487,7 +2506,13 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
           <td><code>banyandb_memory_protector_usage</code>, <code>banyandb_memory_protector_limit</code></td>
           <td>Gauge</td>
           <td>—</td>
-          <td>Bytes in use as tracked by the memory protector, and its limit (<code>--allowed-percent</code>). Query execution is throttled as usage approaches the limit.</td>
+          <td>Bytes in use as tracked by the memory protector (Go runtime memory), and its limit (<code>--allowed-percent</code> of the container limit, or <code>--allowed-bytes</code>). Query execution is throttled as usage approaches the limit.</td>
+      </tr>
+      <tr>
+          <td><code>banyandb_memory_protector_cgroup_limit_bytes</code></td>
+          <td>Gauge</td>
+          <td>—</td>
+          <td>The container (cgroup) memory limit in bytes. <code>0</code> means no container limit, or it could not be read.</td>
       </tr>
       <tr>
           <td><code>banyandb_panic_total</code></td>
@@ -3230,7 +3255,9 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
           <ul>
             <li><a href="#cpu-usage">CPU Usage</a></li>
             <li><a href="#rss-memory">RSS Memory</a></li>
-            <li><a href="#system-memory-">System Memory %</a></li>
+            <li><a href="#host-memory-">Host Memory %</a></li>
+            <li><a href="#memory-vs-container-limit">Memory vs Container Limit</a></li>
+            <li><a href="#memory-protector-usage-">Memory Protector Usage %</a></li>
             <li><a href="#disk-usage-">Disk Usage %</a></li>
             <li><a href="#network-usage">Network Usage</a></li>
           </ul>
