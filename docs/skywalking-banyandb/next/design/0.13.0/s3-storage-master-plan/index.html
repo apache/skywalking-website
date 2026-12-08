@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="7300">
+  <meta itemprop="wordCount" content="7541">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2320,7 +2320,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 68413fc</div>
+                  <div class="commit-id">Commit Id: dac8bf1</div>
                 
 
 
@@ -2415,7 +2415,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <ol>
 <li><strong>Native Metadata Architecture</strong>: All group schemas, retention TTLs, and stage definitions are managed 100% within BanyanDB’s native schema repository (<code>banyand/metadata</code>) and node-local configurations with zero external dependencies.</li>
 <li><strong>Strict Lifecycle Staged Scope</strong>: Ingestion, active MemTables, and real-time query paths remain untouched on local NVMe. Offloading activates strictly when closed segments transition into an S3-marked stage. Continuous hot-node streaming offloading is explicitly deferred.</li>
-<li><strong>Cloud-Agnostic <code>RemoteStorage</code> Marker</strong>: Adds a clean sub-message (<code>provider</code>, <code>target</code>, <code>identity</code>, <code>prefix</code>) to <code>LifecycleStage</code>. Authenticates via standard ambient IAM roles (AWS SDK v2 default provider chain) with zero plaintext keys stored in schemas.</li>
+<li><strong>Cloud-Agnostic <code>CloudStorage</code> Marker</strong>: Adds a clean sub-message (<code>provider</code>, <code>target</code>, <code>identity</code>, <code>prefix</code>) to <code>LifecycleStage</code>. Authenticates via standard ambient IAM roles (AWS SDK v2 default provider chain) with zero plaintext keys stored in schemas.</li>
 <li><strong>Local Cloud Groups Index (<code>cloud_groups_index.json</code>)</strong>: A local on-disk fast-lookup index allows the offloader agent to target only cloud-marked groups directly, skipping non-cloud groups with zero directory traversal overhead.</li>
 <li><strong>CRC32C Part Checksums &amp; Anti-PUT Compaction</strong>: Local pre-compaction slashes cloud PUT requests by 90%+. Formal durability requires byte-length match and hardware-accelerated CRC32C checksum verification before local NVMe files are unlinked.</li>
 <li><strong>Thanos-Style Crash Recovery Switch</strong>: Checkpoint tracking (<code>cloud_offload_progress.json</code>) paired with a 3-mode switch (<code>auto</code>, <code>restart</code>, <code>halt-and-alert</code>) ensures unattended Kubernetes pods never hang on interactive prompts after power cuts or restarts.</li>
@@ -2457,8 +2457,8 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <p>The Group Marking &amp; Cloud Storage Schema Subsystem defines how an operator configures and designates a lifecycle stage for cloud offloading within BanyanDB&rsquo;s native metadata repository. It introduces a cloud-agnostic protobuf extension to <code>LifecycleStage</code>, maintains a fast-lookup local registry file (<code>cloud_groups_index.json</code>) so the agent never scans non-cloud groups, resolves cloud IAM identities securely via the official AWS SDK v2, and provides an optional preflight canary probe to verify cloud permissions before saving schema state.</p>
 <h3 id="2-how-the-design-actually-works">2. How the Design Actually Works</h3>
 <h4 id="step-1-protobuf-schema-extension-apiprotobanyandbcommonv1commonproto">Step 1: Protobuf Schema Extension (<code>api/proto/banyandb/common/v1/common.proto</code>)</h4>
-<p>To maintain complete cloud-agnostic neutrality and avoid leaking static credentials into tenant schemas, we introduce the <code>RemoteStorage</code> sub-message and embed it as the offload marker inside <code>LifecycleStage</code>:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-protobuf" data-lang="protobuf"><span style="display:flex;"><span><span style="color:#cf222e">message</span> <span style="color:#1f2328">RemoteStorage</span> <span style="color:#1f2328">{</span><span style="color:#f6f8fa;background-color:#82071e">
+<p>To maintain complete cloud-agnostic neutrality and avoid leaking static credentials into tenant schemas, we introduce the <code>CloudStorage</code> sub-message and embed it as the offload marker inside <code>LifecycleStage</code>:</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-protobuf" data-lang="protobuf"><span style="display:flex;"><span><span style="color:#cf222e">message</span> <span style="color:#1f2328">CloudStorage</span> <span style="color:#1f2328">{</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// Cloud provider identifier: &#34;s3&#34;, &#34;gcs&#34;, &#34;azure&#34;
 </span></span></span><span style="display:flex;"><span>  <span style="color:#cf222e">string</span> provider <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span> <span style="color:#1f2328">[(</span>validate.rules<span style="color:#1f2328">)</span><span style="color:#0550ae">.</span><span style="color:#cf222e">string</span> <span style="color:#0550ae">=</span> <span style="color:#1f2328">{</span>in<span style="color:#0550ae">:</span> <span style="color:#1f2328">[</span><span style="color:#0a3069">&#34;s3&#34;</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#34;gcs&#34;</span><span style="color:#1f2328">,</span> <span style="color:#0a3069">&#34;azure&#34;</span><span style="color:#1f2328">]}];</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span><span style="color:#f6f8fa;background-color:#82071e">
@@ -2488,13 +2488,13 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 </span></span></span><span style="display:flex;"><span>  <span style="color:#cf222e">uint32</span> replicas <span style="color:#0550ae">=</span> <span style="color:#0550ae">7</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// ---&gt; THE CLOUD OFFLOAD MARKER:
-</span></span></span><span style="display:flex;"><span>  RemoteStorage remote_storage <span style="color:#0550ae">=</span> <span style="color:#0550ae">8</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
+</span></span></span><span style="display:flex;"><span>  CloudStorage cloud_storage <span style="color:#0550ae">=</span> <span style="color:#0550ae">8</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span></code></pre></div><h4 id="step-2-marker-semantics--stage-routing">Step 2: Marker Semantics &amp; Stage Routing</h4>
-<p>The presence of <code>remote_storage</code> acts as the explicit binary decision fork for the engine:</p>
+<p>The presence of <code>cloud_storage</code> acts as the explicit binary decision fork for the engine:</p>
 <ul>
-<li><strong><code>remote_storage == nil</code></strong>: Standard local physical tier. Data routes across bare-metal data nodes via <code>node_selector: &quot;type=warm&quot;</code> (Hot on NVMe, Warm on SATA SSD).</li>
-<li><strong><code>remote_storage != nil</code></strong>: Marked cloud stage. The lifecycle agent bypasses data-node gRPC streaming and offloads segment files straight into the designated cloud bucket.</li>
+<li><strong><code>cloud_storage == nil</code></strong>: Standard local physical tier. Data routes across bare-metal data nodes via <code>node_selector: &quot;type=warm&quot;</code> (Hot on NVMe, Warm on SATA SSD).</li>
+<li><strong><code>cloud_storage != nil</code></strong>: Marked cloud stage. The lifecycle agent bypasses data-node gRPC streaming and offloads segment files straight into the designated cloud bucket.</li>
 </ul>
 <h4 id="step-3-local-fast-lookup-index-file-cloud_groups_indexjson">Step 3: Local Fast-Lookup Index File (<code>cloud_groups_index.json</code>)</h4>
 <p>To ensure the Cloud Offload Agent never has to traverse the entire catalog or inspect non-cloud group directories, the metadata service writes and maintains a lightweight local index file on the node:
@@ -2513,25 +2513,31 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 </span></span><span style="display:flex;"><span>  <span style="color:#1f2328">]</span>
 </span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
 </span></span></code></pre></div><ul>
-<li><strong>Lifecycle</strong>: Written atomically on every <code>bydbctl group create/apply/delete</code> where <code>remote_storage != nil</code>.</li>
+<li><strong>Lifecycle</strong>: Written atomically on every <code>bydbctl group create/apply/delete</code> where <code>cloud_storage != nil</code>.</li>
 <li><strong>Agent Consumption</strong>: On every offload cycle, the agent reads <code>cloud_groups_index.json</code> directly. It immediately targets the exact disk directories of marked groups, skipping 100% of non-cloud groups with zero directory traversal overhead.</li>
 </ul>
 <h4 id="step-4-schema-validation-guardrails">Step 4: Schema Validation Guardrails</h4>
-<p>Before accepting a group creation or schema update (<code>bydbctl group create/apply</code>), the schema checker (<code>banyand/metadata/schema/checker.go</code>) enforces strict policy rules:</p>
+<p>Before accepting a group creation or schema update (<code>bydbctl group create/apply</code> or schema import), <code>api/validate</code> (<code>validateStageCloudStorage</code>, <code>GroupUpdate</code>), <code>banyand/metadata/schema/property/client.go</code> (<code>UpdateGroup</code>), and <code>pkg/transfer/importer/schemadiff.go</code> (<code>updateRejection</code>) enforce strict policy rules:</p>
 <ol>
-<li><strong>Stage 0 (Hot) Ingestion Guard</strong>: The primary ingestion stage (Root <code>resource_opts</code>) <strong>MUST NOT</strong> define <code>remote_storage</code>. Cloud offloading is legal strictly on transition stages (Stage $\ge 1$).</li>
-<li><strong>Sealed Boundary Mandate</strong>: Any stage carrying <code>remote_storage</code> must set <code>close = true</code>, guaranteeing that unsealed, actively mutating segments are never streamed to object storage.</li>
-<li><strong>Immutability of Target Bucket</strong>: Once a stage is active and holds data in S3, updating <code>target</code> (bucket) on that stage is blocked to prevent orphaned remote segments.</li>
+<li><strong>Stage 0 (Hot) Ingestion Guard</strong>: The primary ingestion stage (Root <code>resource_opts</code>) <strong>MUST NOT</strong> define <code>cloud_storage</code>, and lifecycle stages named <code>&quot;hot&quot;</code> (case-insensitive) and <code>CATALOG_PROPERTY</code> groups are rejected if <code>cloud_storage</code> is set. Cloud offloading is legal strictly on non-hot transition stages.</li>
+<li><strong>Sealed Boundary Mandate</strong>: Any stage carrying <code>cloud_storage</code> must set <code>close = true</code>, guaranteeing that unsealed, actively mutating segments are never streamed to object storage.</li>
+<li><strong>Immutability of Persistent Storage Identity</strong>: Once a stage carries <code>cloud_storage</code>, removing/renaming that stage, clearing <code>cloud_storage</code>, or mutating <code>provider</code>, <code>target</code>, or <code>prefix</code> via <code>UpdateGroup</code> is blocked to prevent orphaned cloud segments (keeping <code>Group.ResourceOpts.Stages</code> as the single source of truth; <code>identity</code> and <code>verify_on_save</code> remain mutable). Destructive cleanup uses <code>DeleteGroup</code> (<code>dry_run</code>/<code>force</code>), and relocating offloaded data belongs in a dedicated future migration workflow.</li>
 </ol>
-<h4 id="step-5-secure-identity-resolution-via-aws-sdk-v2">Step 5: Secure Identity Resolution via AWS SDK v2</h4>
+<h4 id="step-5-secure-identity-authorization--resolution">Step 5: Secure Identity Authorization &amp; Resolution</h4>
 <p>At runtime, BanyanDB resolves authentication without storing or exposing static secret keys:</p>
 <ul>
-<li>Uses official package <code>github.com/aws/aws-sdk-go-v2/config</code> via <code>config.LoadDefaultConfig</code>.</li>
-<li>If <code>remote_storage.identity</code> is specified, the driver constructs an AssumeRole provider (<code>stscreds.NewAssumeRoleProvider</code>) to request short-lived temporary session tokens in memory.</li>
-<li>If <code>identity</code> is blank, it automatically defaults to the host node&rsquo;s ambient IAM role / Kubernetes ServiceAccount.</li>
+<li><strong>Authorization</strong>: Setting/changing <code>cloud_storage.identity</code> is protected in depth by cloud-side IAM trust policies on the target role/service account plus operator-side controls (cluster-admin privilege or node-level allowed-identity allowlist in <code>I-1</code>) to prevent confused-deputy role assumption across tenants.</li>
+<li><strong>Node Scope</strong>: Liaison nodes remain stateless and credential-free. Data Nodes (Range-GET queries + delegated preflight probe), Lifecycle Agent sidecars (segment offload/verify/MPU abort), and Compactor nodes (cross-replica merge + delayed GC) are the storage-tier processes that assume <code>identity</code>.</li>
+<li><strong>Provider Resolution</strong> (S3 implemented first; GCP/Azure wired when those drivers join lifecycle offloading):
+<ul>
+<li><strong>AWS (<code>s3</code>)</strong>: <code>config.LoadDefaultConfig</code> + <code>stscreds.NewAssumeRoleProvider</code> for IAM Role ARN (defaults to ambient node IAM role / IRSA when blank).</li>
+<li><strong>GCP (<code>gcs</code>)</strong>: Service Account impersonation via <code>impersonate.CredentialsTokenSource</code> (<code>TargetPrincipal: identity</code>, requiring <code>roles/iam.serviceAccountTokenCreator</code>, falling back to ambient ADC / GKE Workload Identity).</li>
+<li><strong>Azure (<code>azure</code>)</strong>: User-Assigned Managed Identity via <code>azidentity.NewManagedIdentityCredential</code> (<code>ClientID(identity)</code>) or AKS Workload Identity, scoped via Azure RBAC at storage account/container level.</li>
+</ul>
+</li>
 </ul>
 <h4 id="step-6-optional-preflight-storage-probe-the-paytm-1-rupee-test">Step 6: Optional Preflight Storage Probe (The &ldquo;Paytm 1-Rupee Test&rdquo;)</h4>
-<p>When enabled (via <code>--verify-remote-storage=true</code> CLI flag or <code>verify_on_save: true</code> in schema), the metadata/liaison service runs a lightweight 3-step canary probe before committing the schema to disk:</p>
+<p>When enabled (via <code>--verify-cloud-storage=true</code> CLI flag or <code>verify_on_save: true</code> in schema), Liaison delegates a lightweight 3-step canary probe to a Data Node before committing the schema (keeping Liaison nodes credential-free and testing the actual storage-tier IAM trust and network path):</p>
 <ol>
 <li><strong>PUT</strong>: <code>client.PutObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe&quot;, payload)</code> $\to$ Verifies write permission (<code>s3:PutObject</code>).</li>
 <li><strong>GET</strong>: <code>client.GetObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe&quot;)</code> $\to$ Verifies read permission (<code>s3:GetObject</code>).</li>
@@ -2566,7 +2572,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
       <tr>
           <td style="text-align: left"><strong>Operator Attempts Hot Stage Offloading</strong></td>
           <td style="text-align: left">Violates staged offload architectural boundary.</td>
-          <td style="text-align: left">Protobuf validator rejects group schemas containing <code>remote_storage</code> on root <code>resource_opts</code>.</td>
+          <td style="text-align: left">Protobuf schema omits <code>cloud_storage</code> from root <code>resource_opts</code>, and <code>api/validate</code> rejects <code>cloud_storage</code> on stages named <code>hot</code> (case-insensitive).</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Bucket Non-Existent or Region Mismatch</strong></td>
@@ -2576,7 +2582,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
   </tbody>
 </table>
 <h3 id="4-conclusion">4. Conclusion</h3>
-<p>Subsystem 1 decouples physical cloud credentials from tenant schemas while establishing a clean, cloud-agnostic marker (<code>remote_storage</code>). By maintaining a fast-lookup local index (<code>cloud_groups_index.json</code>), enforcing compile-time protobuf validation, and offering an optional 3-step preflight probe, it guarantees that only valid, reachable, and properly permissioned storage stages can ever be registered in BanyanDB.</p>
+<p>Subsystem 1 decouples physical cloud credentials from tenant schemas while establishing a clean, cloud-agnostic marker (<code>cloud_storage</code>). By maintaining a fast-lookup local index (<code>cloud_groups_index.json</code>), enforcing compile-time protobuf validation, and offering an optional 3-step preflight probe, it guarantees that only valid, reachable, and properly permissioned storage stages can ever be registered in BanyanDB.</p>
 <hr>
 <h2 id="subsystem-2-agent-for-cloud-offloading-banyandbackuplifecycle">Subsystem 2: Agent for Cloud Offloading (<code>banyand/backup/lifecycle</code>)</h2>
 <h3 id="1-introduction-1">1. Introduction</h3>
@@ -2585,7 +2591,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <h4 id="step-1-stage-resolution-via-fast-lookup-index">Step 1: Stage Resolution via Fast-Lookup Index</h4>
 <ol>
 <li>The lifecycle agent reads <code>&lt;root-path&gt;/cloud_groups_index.json</code> on startup and on every scheduled cycle.</li>
-<li>It immediately targets only the groups marked with <code>remote_storage != nil</code>, bypassing all non-cloud groups with zero directory traversal overhead.</li>
+<li>It immediately targets only the groups marked with <code>cloud_storage != nil</code>, bypassing all non-cloud groups with zero directory traversal overhead.</li>
 <li>For each marked group, it inspects local closed segments (<code>seg-YYYYMMDD</code>). When a segment&rsquo;s time boundary exceeds its current stage TTL, the agent branches to the <strong>Agent for Cloud Offloading</strong>.</li>
 </ol>
 <h4 id="step-2-pre-upload-part-compaction-default-enabled">Step 2: Pre-Upload Part Compaction (Default: Enabled)</h4>
@@ -3254,7 +3260,7 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
       <tr>
           <td style="text-align: left"><strong>Cluster Metadata</strong></td>
           <td style="text-align: left">Native metadata schema repository (<code>banyand/metadata</code>), node discovery, group catalog tracking.</td>
-          <td style="text-align: left">Protobuf extensions (<code>RemoteStorage</code> sub-message on <code>LifecycleStage</code>), <code>cloud_groups_index.json</code> local index.</td>
+          <td style="text-align: left">Protobuf extensions (<code>CloudStorage</code> sub-message on <code>LifecycleStage</code>), <code>cloud_groups_index.json</code> local index.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Remote Driver (<code>pkg/fs/remote/aws</code>)</strong></td>
@@ -3318,8 +3324,10 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
 </table>
 <hr>
 <h2 id="e2e-test-suite-in-progress">E2E Test Suite (In-Progress)</h2>
-<p>A dedicated automated E2E test suite running against MinIO is developed simultaneously alongside subsystem implementation to validate failure boundaries, tune thresholds, and confirm production defaults:</p>
+<p>A dedicated automated E2E test suite (gRPC metadata + MinIO-backed data/storage tests) is developed simultaneously alongside subsystem implementation to validate failure boundaries, tune thresholds, and confirm production defaults:</p>
 <ol>
+<li><strong>Group Cloud Storage Guardrails (gRPC, <code>I-0</code>, Implemented in <code>banyand/liaison/grpc/registry_test.go</code>)</strong>: Live <code>GroupRegistryService</code> round-trip verifying <code>Create</code> persists <code>CloudStorage</code>, <code>Update</code> rejects <code>cloud_storage.target</code> and <code>cloud_storage.prefix</code> mutations, and mutable field updates (<code>identity</code>, <code>verify_on_save</code>) succeed.</li>
+<li><strong>Preflight Canary Probe &amp; Cloud Index Sync (MinIO, <code>I-1</code>/<code>I-2</code>, Pending)</strong>: Verify <code>CreateGroup</code>/<code>UpdateGroup</code> against MinIO succeeds when <code>s3:PutObject</code>/<code>GetObject</code>/<code>DeleteObject</code> permissions are valid (rejects on denied permissions/missing buckets), and <code>cloud_groups_index.json</code> updates atomically and rebuilds from <code>GroupRegistry</code> when deleted or corrupted.</li>
 <li><strong>Independent Uploads from Divergent Replicas</strong>: Multiple replicas holding divergent local data (e.g. <code>{A, B, D}</code> on node 1 vs <code>{A, C, D}</code> on node 2) independently upload to <code>shard-&lt;id&gt;/replicas/&lt;node_id&gt;/</code> and safely prune local files upon remote durability confirmation.</li>
 <li><strong>Node Restart under Same Node ID</strong>: Interrupted upload recovers using <code>cloud_offload_progress.json</code> and resumes into the same replica namespace without duplicating or corrupting parts.</li>
 <li><strong>Concurrent Uploads and Compaction</strong>: Background compactor merges replica parts A and B while replica C concurrently offloads; verify query reader sees <code>merged(A, B) + C</code>.</li>
