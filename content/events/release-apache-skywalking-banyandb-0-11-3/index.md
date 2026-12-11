@@ -7,17 +7,15 @@ description: "Release Apache SkyWalking BanyanDB 0.11.3."
 
 SkyWalking BanyanDB 0.11.3 is released. Go to [downloads](/downloads) page to find release tars.
 
-## Changes by Version
-
-0.11.3
-------------------
-
 ### Bug Fixes
 
+- Update MCP and Canopy dependencies to address security advisories.
+- Update UI dependencies and golang.org/x/crypto to address security advisories.
 - Parse duration components following a day unit instead of silently dropping them.
 - Keep rejected trace rows from partially modifying a write batch and causing flush failures.
 - Keep rejected stream rows out of their batches, and prune retained query rows earlier under memory pressure.
 - Prevent a data race and nil-pointer panic when a measure write races with segment shutdown.
+- Upgrade Go to 1.26.11, OpenTelemetry to 1.47.0, and klauspost/compress to 1.20.2 for security fixes.
 - Continue distributed stream queries when a data node temporarily lacks a stream schema.
 - Restart the process after a panic in a long-lived background loop, so it cannot remain healthy with essential work stopped.
 - Refund trace secondary-index cursor charges as cursors are released.
@@ -32,5 +30,3 @@ SkyWalking BanyanDB 0.11.3 is released. Go to [downloads](/downloads) page to fi
 - Decode and charge stream scan blocks on demand for vectorized queries, and compact sparse top-N batches to bound retained memory.
 - Split large FODC metrics replies into bounded chunks and recover the metrics stream independently. Upgrade the proxy before or together with agents.
 - Load MCP environment settings before configuration is read, validate settings, accept case-insensitive Bearer schemes, and report request timeouts correctly.
-
-See the [full release notes](https://github.com/apache/skywalking-banyandb/blob/v0.11.3/CHANGES.md).
