@@ -33,7 +33,7 @@ SkyWalking supports three types of traces: SkyWalking native traces, Zipkin-comp
   <meta itemprop="name" content="TraceQL Service">
   <meta itemprop="description" content="TraceQL Service TraceQL (Trace Query Language) is Grafana Tempo’s query language for traces. TraceQL Service exposes Tempo Querying HTTP APIs including TraceQL expression system and OpenTelemetry Protocol (OTLP) trace format. Third-party systems or visualization platforms that already support Tempo and TraceQL (such as Grafana), could obtain traces through TraceQL Service.
 SkyWalking supports three types of traces: SkyWalking native traces, Zipkin-compatible traces, and natively stored OTLP traces. The TraceQL Service converts the first two formats to Tempo’s format to provide compatibility with Grafana Tempo and TraceQL queries. Since the trace detail part of Tempo’s format (Trace message) reuses OTLP Trace definitions, the conversion descriptions below refer to OTLP field names (e.g., span kind, status code). Natively stored OTLP traces need no conversion, see OTLP Native Trace.">
-  <meta itemprop="wordCount" content="3947">
+  <meta itemprop="wordCount" content="4439">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="TraceQL Service">
   <meta name="twitter:description" content="TraceQL Service TraceQL (Trace Query Language) is Grafana Tempo’s query language for traces. TraceQL Service exposes Tempo Querying HTTP APIs including TraceQL expression system and OpenTelemetry Protocol (OTLP) trace format. Third-party systems or visualization platforms that already support Tempo and TraceQL (such as Grafana), could obtain traces through TraceQL Service.
@@ -4304,8 +4304,9 @@ SkyWalking supports three types of traces: SkyWalking native traces, Zipkin-comp
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 2716c34</div>
+                  <div class="commit-id">Commit Id: 765a0e2</div>
                 
+
 
 
 
@@ -5446,11 +5447,34 @@ and are rejected with 400 rather than ignored.</p>
 <p>As on every datasource, a span set holds only the spans that matched, capped at <code>spss</code>, and <code>serviceStats</code> counts the
 spans and errors per service. Every returned trace has at least one matching span: when the storage matched a trace
 but no single span of it satisfies every condition of the query, the trace is left out rather than listed with spans
-the query excluded. The listed attributes are <code>service.name</code>, <code>span.kind</code> and the keys configured by
-<code>otlpTracesListResultTags</code>. A key keeps its OTLP type only when every listed span of the whole response carries it
+the query excluded. The listed attributes are <code>service.name</code>, <code>span.kind</code>, <code>status</code> and
+every attribute of the span&rsquo;s compact copy, listed without its scope, the span&rsquo;s value winning when the resource
+carries the same key. A key keeps its OTLP type only when every listed span of the whole response carries it
 with the same type; a key that a span lacks, or that mixes types across spans, is rendered as a string on every span,
 because Grafana types the column from the first span and rejects a value of another type on the next, and its spans
 table is one column set over every trace.</p>
+<p>The search reads each span&rsquo;s compact copy, <code>span_compact</code>, not the whole span: the copy <code>receiver-otel</code> stores with
+only the resource and span attributes its <code>otlpTracesListResultTags</code> or <code>otlpTraceSearchableTags</code> names, plus the
+resource&rsquo;s <code>service.layer</code> (see
+<a href="../../setup/backend/otlp-trace">OTLP trace</a>), so those two settings decide the listed attributes; this datasource has
+no list of its own. The list therefore shows the searchable attributes too, not only <code>otlpTracesListResultTags</code>: the
+copy keeps them for the filtered tag lookups, see <a href="#tag-names-and-values">Tag Names and Values</a>. Several things
+follow from reading the copy. A condition on a key the copy keeps is checked on it: a span whose copy lacks the key
+lacks it in full, so <code>{ span.http.request.method = &quot;GET&quot; }</code> lists the trace&rsquo;s GET spans and not its database spans. A
+condition on a key the copy drops, such as <code>{ span.user.id = &quot;u-42&quot; }</code>, selects the traces through the storage, which
+indexes every attribute and matched it on the whole span, but a span set may then also list the trace&rsquo;s other spans
+that satisfy the remaining conditions, since the copy cannot show that attribute. An unscoped condition is checked on
+the copy only when it keeps or carries the key in both scopes. The kept keys are the ones this OAP&rsquo;s <code>receiver-otel</code>
+names now: after a key is added to either setting, a span stored before the change has a copy without it, so a
+condition on that key fails the span and leaves its trace out until those spans pass the record TTL. A span
+stored before <code>span_compact</code> existed has no compact copy. On Elasticsearch and JDBC the search reads its whole span
+in its place, so it is listed with every attribute and matched on all of them, a condition on a key the copy drops
+included; Elasticsearch reads those whole spans
+in a second request and JDBC reads them only for the rows without a copy, so neither reads <code>data_binary</code> once such
+spans are past the record TTL. On a BanyanDB older than API version 0.12, which returns every whole span with the
+search anyway, such a span is read the same way. On BanyanDB 0.12 or later it is not listed, as the search asks for no
+whole spans there: a trace made only of such spans is left out of the results. Opening any trace by its id still
+returns every span in full.</p>
 <h3 id="tag-names-and-values">Tag Names and Values</h3>
 <p><code>/api/v2/search/tags</code> returns <code>service.name</code>, <code>service.instance.id</code> and <code>remote.service</code> under the <code>resource</code> scope,
 <code>otel.scope.name</code> under the <code>span</code> scope, and <code>name</code>, <code>status</code>, <code>kind</code>, <code>duration</code> and their <code>span:</code> spellings under
@@ -5475,8 +5499,12 @@ answered from the sample below. Without a layer condition every service is liste
 <code>q</code> narrower than a service name, for
 instance <code>{ resource.service.name = &quot;frontend&quot; &amp;&amp; kind = client }</code>, switches both endpoints to a sample: the newest 50
 matching traces are read and the names or values are taken from the spans in them that match the filter, which is
-how Grafana&rsquo;s dependent dropdowns narrow down. Every attribute is indexed, so every key such a sample offers is
-filterable. <code>status</code> and <code>kind</code> are exempt: their dropdowns always list the full enum, so <code>error</code> stays selectable
+how Grafana&rsquo;s dependent dropdowns narrow down. The sample reads the same compact copies as the search, so it offers
+the attributes <code>receiver-otel</code> keeps in them, <code>otlpTraceSearchableTags</code> and <code>otlpTracesListResultTags</code>, plus the stored
+<code>service.name</code> and <code>service.instance.id</code>: the keys the unfiltered list offers, narrowed to the matching spans. An
+attribute outside both settings is still a search filter but is not offered, and its value list is empty; a condition
+on such an attribute is matched by the storage, so the sample may also take names and values from other spans of the
+matched traces. Every attribute is indexed, so every key such a sample offers is filterable. <code>status</code> and <code>kind</code> are exempt: their dropdowns always list the full enum, so <code>error</code> stays selectable
 when the newest traces happen to have none.</p>
 <h3 id="trace-by-id">Trace by ID</h3>
 <p><code>/api/v2/traces/{traceId}</code> takes the 32-character lowercase hex trace id, the <code>traceID</code> returned by <code>/api/search</code>,
@@ -5572,11 +5600,6 @@ each trace) are always included regardless of this setting.</p>
           <td><code>SW_TRACEQL_SKYWALKING_TRACES_LIST_RESULT_TAGS</code></td>
           <td><code>http.method,http.status_code,rpc.status_code,db.type,db.instance,mq.queue,mq.topic,mq.broker</code></td>
       </tr>
-      <tr>
-          <td><code>otlpTracesListResultTags</code></td>
-          <td><code>SW_TRACEQL_OTLP_TRACES_LIST_RESULT_TAGS</code></td>
-          <td><code>http.request.method,http.response.status_code</code></td>
-      </tr>
   </tbody>
 </table>
 <h3 id="other-settings">Other Settings</h3>
@@ -5639,7 +5662,6 @@ each trace) are always included regardless of this setting.</p>
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#0550ae">lookback</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>${SW_TRACEQL_LOOKBACK:86400000}<span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#0550ae">zipkinTracesListResultTags</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>${SW_TRACEQL_ZIPKIN_TRACES_LIST_RESULT_TAGS:http.method,error}<span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#0550ae">skywalkingTracesListResultTags</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>${SW_TRACEQL_SKYWALKING_TRACES_LIST_RESULT_TAGS:http.method,http.status_code,rpc.status_code,db.type,db.instance,mq.queue,mq.topic,mq.broker}<span style="color:#fff">
-</span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#0550ae">otlpTracesListResultTags</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>${SW_TRACEQL_OTLP_TRACES_LIST_RESULT_TAGS:http.request.method,http.response.status_code}<span style="color:#fff">
 </span></span></span></code></pre></div><h2 id="integration-with-grafana">Integration with Grafana</h2>
 <p><em><strong>Notice:</strong></em> The feature requires version <code>Grafana 12 or later</code>.
 For more details, refer to <a href="../../setup/backend/ui-grafana">Use Grafana As The UI</a>.</p>
@@ -5862,6 +5884,218 @@ For more details, refer to <a href="../../setup/backend/ui-grafana">Use Grafana 
 
     </div>
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
