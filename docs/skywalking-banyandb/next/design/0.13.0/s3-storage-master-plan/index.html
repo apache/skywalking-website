@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="7541">
+  <meta itemprop="wordCount" content="7684">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2336,7 +2336,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: e46db52</div>
+                  <div class="commit-id">Commit Id: df0cb58</div>
                 
 
 
@@ -2544,8 +2544,9 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <h4 id="step-5-secure-identity-authorization--resolution">Step 5: Secure Identity Authorization &amp; Resolution</h4>
 <p>At runtime, BanyanDB resolves authentication without storing or exposing static secret keys:</p>
 <ul>
-<li><strong>Authorization</strong>: Setting/changing <code>cloud_storage.identity</code> is protected in depth by cloud-side IAM trust policies on the target role/service account plus operator-side controls (cluster-admin privilege or node-level allowed-identity allowlist in <code>I-1</code>) to prevent confused-deputy role assumption across tenants.</li>
-<li><strong>Node Scope</strong>: Liaison nodes remain stateless and credential-free. Data Nodes (Range-GET queries + delegated preflight probe), Lifecycle Agent sidecars (segment offload/verify/MPU abort), and Compactor nodes (cross-replica merge + delayed GC) are the storage-tier processes that assume <code>identity</code>.</li>
+<li><strong>Authorization</strong>: When RBAC is enabled, creating a group with <code>cloud_storage</code> or modifying any stage&rsquo;s <code>cloud_storage</code> on <code>UpdateGroup</code> requires global <code>cluster:admin</code> (<code>auth.PermissionClusterAdmin</code>), preventing per-group <code>schema:write</code> users from binding arbitrary buckets or assuming another tenant&rsquo;s IAM role; non-cloud updates (e.g., <code>ttl</code>, <code>replicas</code>) remain allowed for group <code>schema:write</code>. When RBAC is disabled, all callers are already cluster-trusted (matching <code>Snapshot</code>/<code>Export</code>/<code>Import</code>), and bucket-to-role isolation is enforced by cloud IAM policies.</li>
+<li><strong>Encryption at Rest</strong>: Bucket-level default SSE-S3 and SSE-KMS work transparently without schema fields. On SSE-KMS buckets, the IAM role must also grant <code>kms:GenerateDataKey</code> and <code>kms:Decrypt</code>, which the preflight probe verifies automatically during <code>PutObject</code> and <code>GetObject</code>.</li>
+<li><strong>Node Scope</strong>: Liaison nodes remain stateless and credential-free. Data Nodes (Range-GET queries + delegated preflight probe via <code>banyand/cloud.ProbeService</code>), Lifecycle Agent sidecars (segment offload/verify/MPU abort), and Compactor nodes (cross-replica merge + delayed GC) are the storage-tier processes that assume <code>identity</code>.</li>
 <li><strong>Provider Resolution</strong> (S3 implemented first; GCP/Azure wired when those drivers join lifecycle offloading):
 <ul>
 <li><strong>AWS (<code>s3</code>)</strong>: <code>config.LoadDefaultConfig</code> + <code>stscreds.NewAssumeRoleProvider</code> for IAM Role ARN (defaults to ambient node IAM role / IRSA when blank).</li>
@@ -2555,13 +2556,13 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 </li>
 </ul>
 <h4 id="step-6-optional-preflight-storage-probe-the-paytm-1-rupee-test">Step 6: Optional Preflight Storage Probe (The &ldquo;Paytm 1-Rupee Test&rdquo;)</h4>
-<p>When enabled (via <code>--verify-cloud-storage=true</code> CLI flag or <code>verify_on_save: true</code> in schema), Liaison delegates a lightweight 3-step canary probe to a Data Node before committing the schema (keeping Liaison nodes credential-free and testing the actual storage-tier IAM trust and network path):</p>
+<p>When enabled (via <code>--verify-cloud-storage</code> CLI flag or <code>verify_on_save: true</code> in schema; <code>--skip-verification</code> disables it client-side), Liaison runs static validation and RBAC checks first, then delegates a lightweight 3-step canary probe over <code>api/data.TopicCloudStorageProbe</code> to <strong>1 healthy Data Node</strong> (matching <code>stage.node_selector</code>, falling back to the preceding stage&rsquo;s <code>node_selector</code>, then to any node in <code>HealthyNodes()</code>, or in-process <code>queue.Local()</code> in standalone mode) before committing the schema. On <code>UpdateGroup</code>, probing is diff-gated to stages where <code>cloud_storage</code> was added, <code>identity</code> rotated, or <code>verify_on_save</code> toggled <code>false → true</code>. Currently <code>&quot;s3&quot;</code> is supported for live probing (<code>&quot;gcs&quot;</code> and <code>&quot;azure&quot;</code> return an explicit unsupported-provider error until their drivers are wired):</p>
 <ol>
-<li><strong>PUT</strong>: <code>client.PutObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe&quot;, payload)</code> $\to$ Verifies write permission (<code>s3:PutObject</code>).</li>
-<li><strong>GET</strong>: <code>client.GetObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe&quot;)</code> $\to$ Verifies read permission (<code>s3:GetObject</code>).</li>
-<li><strong>DELETE</strong>: <code>client.DeleteObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe&quot;)</code> $\to$ Verifies cleanup permission (<code>s3:DeleteObject</code>).</li>
+<li><strong>PUT</strong>: <code>client.PutObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe_&lt;hex&gt;&quot;, payload)</code> $\to$ Verifies write permission (<code>s3:PutObject</code>).</li>
+<li><strong>GET</strong>: <code>client.GetObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe_&lt;hex&gt;&quot;)</code> $\to$ Verifies read permission (<code>s3:GetObject</code>) and payload round-trip (best-effort delete cleanup on failure).</li>
+<li><strong>DELETE</strong>: <code>client.DeleteObject(ctx, &quot;&lt;prefix&gt;/.banyandb_probe_&lt;hex&gt;&quot;)</code> $\to$ Verifies cleanup permission (<code>s3:DeleteObject</code>).</li>
 </ol>
-<p>If any operation returns an error (e.g. <code>403 AccessDenied</code>), the schema update is rejected with an actionable error before any data movement is scheduled.</p>
+<p>If any operation returns an error (e.g. <code>403 AccessDenied</code>, <code>404 NoSuchBucket</code>), the schema create/update is rejected with <code>FailedPrecondition</code> and nothing is persisted to <code>SchemaRegistry</code>.</p>
 <h3 id="3-theoretical-failures--edge-cases">3. Theoretical Failures &amp; Edge Cases</h3>
 <table>
   <thead>
@@ -3344,8 +3345,8 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
 <h2 id="e2e-test-suite-in-progress">E2E Test Suite (In-Progress)</h2>
 <p>A dedicated automated E2E test suite (gRPC metadata + MinIO-backed data/storage tests) is developed simultaneously alongside subsystem implementation to validate failure boundaries, tune thresholds, and confirm production defaults:</p>
 <ol>
-<li><strong>Group Cloud Storage Guardrails (gRPC, <code>I-0</code>, Implemented in <code>banyand/liaison/grpc/registry_test.go</code>)</strong>: Live <code>GroupRegistryService</code> round-trip verifying <code>Create</code> persists <code>CloudStorage</code>, <code>Update</code> rejects <code>cloud_storage.target</code> and <code>cloud_storage.prefix</code> mutations, and mutable field updates (<code>identity</code>, <code>verify_on_save</code>) succeed.</li>
-<li><strong>Preflight Canary Probe &amp; Cloud Index Sync (MinIO, <code>I-1</code>/<code>I-2</code>, Pending)</strong>: Verify <code>CreateGroup</code>/<code>UpdateGroup</code> against MinIO succeeds when <code>s3:PutObject</code>/<code>GetObject</code>/<code>DeleteObject</code> permissions are valid (rejects on denied permissions/missing buckets), and <code>cloud_groups_index.json</code> updates atomically and rebuilds from <code>GroupRegistry</code> when deleted or corrupted.</li>
+<li><strong>Group Cloud Storage Guardrails &amp; Preflight Canary Probe (gRPC, <code>I-0</code>/<code>I-1</code>, Implemented in <code>banyand/liaison/grpc/registry_test.go</code>)</strong>: Live <code>GroupRegistryService</code> round-trip verifying <code>Create</code> persists <code>CloudStorage</code>, <code>Update</code> rejects <code>cloud_storage.target</code> and <code>cloud_storage.prefix</code> mutations, mutable field updates (<code>identity</code>, <code>verify_on_save</code>) succeed against an in-process STS + S3 server, and <code>AccessDenied</code>/<code>NoSuchBucket</code> failures reject <code>Create</code> without persisting the group.</li>
+<li><strong>Cloud Index Sync &amp; Recovery (MinIO, <code>I-2</code>, Pending)</strong>: Verify <code>cloud_groups_index.json</code> updates atomically on cloud group create/update/delete and rebuilds cleanly from <code>GroupRegistry</code> when deleted or corrupted.</li>
 <li><strong>Independent Uploads from Divergent Replicas</strong>: Multiple replicas holding divergent local data (e.g. <code>{A, B, D}</code> on node 1 vs <code>{A, C, D}</code> on node 2) independently upload to <code>shard-&lt;id&gt;/replicas/&lt;node_id&gt;/</code> and safely prune local files upon remote durability confirmation.</li>
 <li><strong>Node Restart under Same Node ID</strong>: Interrupted upload recovers using <code>cloud_offload_progress.json</code> and resumes into the same replica namespace without duplicating or corrupting parts.</li>
 <li><strong>Concurrent Uploads and Compaction</strong>: Background compactor merges replica parts A and B while replica C concurrently offloads; verify query reader sees <code>merged(A, B) + C</code>.</li>
