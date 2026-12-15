@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="7684">
+  <meta itemprop="wordCount" content="7763">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2336,7 +2336,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 4b787a6</div>
+                  <div class="commit-id">Commit Id: 3375dbf</div>
                 
 
 
@@ -2515,8 +2515,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <li><strong><code>cloud_storage != nil</code></strong>: Marked cloud stage. The lifecycle agent bypasses data-node gRPC streaming and offloads segment files straight into the designated cloud bucket.</li>
 </ul>
 <h4 id="step-3-local-fast-lookup-index-file-cloud_groups_indexjson">Step 3: Local Fast-Lookup Index File (<code>cloud_groups_index.json</code>)</h4>
-<p>To ensure the Cloud Offload Agent never has to traverse the entire catalog or inspect non-cloud group directories, the metadata service writes and maintains a lightweight local index file on the node:
-<code>&lt;root-path&gt;/cloud_groups_index.json</code></p>
+<p>To ensure the Cloud Offload Agent never has to traverse the entire catalog or inspect non-cloud group directories, <code>banyand/cloud.IndexService</code> subscribes to <code>schema.KindGroup</code> events on data/standalone nodes and maintains a lightweight local index file (configured via <code>--cloud-groups-index-path</code>, default <code>&lt;property-root-path&gt;/property/cloud/cloud_groups_index.json</code>). Each node must use its own property root, as for its property database; the index directory is created with mode <code>0700</code>.</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-json" data-lang="json"><span style="display:flex;"><span><span style="color:#1f2328">{</span>
 </span></span><span style="display:flex;"><span>  <span style="color:#0550ae">&#34;updated_at_nanos&#34;</span><span style="color:#1f2328">:</span> <span style="color:#0550ae">1741764000000000000</span><span style="color:#1f2328">,</span>
 </span></span><span style="display:flex;"><span>  <span style="color:#0550ae">&#34;groups&#34;</span><span style="color:#1f2328">:</span> <span style="color:#1f2328">[</span>
@@ -2531,7 +2530,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 </span></span><span style="display:flex;"><span>  <span style="color:#1f2328">]</span>
 </span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
 </span></span></code></pre></div><ul>
-<li><strong>Lifecycle</strong>: Written atomically on every <code>bydbctl group create/apply/delete</code> where <code>cloud_storage != nil</code>.</li>
+<li><strong>Lifecycle</strong>: Synced on startup via <code>GroupRegistry().ListGroup</code> and rewritten atomically using <code>pkg/fs.FileSystem.WriteAtomic</code> (temporary file, file sync, rename, parent-directory sync) on every cloud-backed group create/update/delete (skipping disk writes for non-cloud groups). Groups with multiple cloud stages emit one deterministically sorted entry per <code>(group, cloud_stage)</code>.</li>
 <li><strong>Agent Consumption</strong>: On every offload cycle, the agent reads <code>cloud_groups_index.json</code> directly. It immediately targets the exact disk directories of marked groups, skipping 100% of non-cloud groups with zero directory traversal overhead.</li>
 </ul>
 <h4 id="step-4-schema-validation-guardrails">Step 4: Schema Validation Guardrails</h4>
@@ -2575,8 +2574,8 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
   <tbody>
       <tr>
           <td style="text-align: left"><strong><code>cloud_groups_index.json</code> Corruption or Deletion</strong></td>
-          <td style="text-align: left">Agent cannot read local index on startup.</td>
-          <td style="text-align: left">Fail-safe: If the file is missing or corrupt, the agent falls back to querying the in-memory <code>metadata.GroupRegistry()</code>, rebuilds <code>cloud_groups_index.json</code>, and resumes without interruption.</td>
+          <td style="text-align: left">Agent cannot read local index.</td>
+          <td style="text-align: left"><code>IndexService</code> always rebuilds from <code>GroupRegistry().ListGroup</code> at data-node startup, including when the file is missing, corrupt, or stale. Runtime recovery by the offload agent is future consumer work; deleting the file does not itself trigger a rebuild.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Invalid IAM Role / Missing Permissions</strong></td>
@@ -2609,7 +2608,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <h3 id="2-how-the-design-actually-works-1">2. How the Design Actually Works</h3>
 <h4 id="step-1-stage-resolution-via-fast-lookup-index">Step 1: Stage Resolution via Fast-Lookup Index</h4>
 <ol>
-<li>The lifecycle agent reads <code>&lt;root-path&gt;/cloud_groups_index.json</code> on startup and on every scheduled cycle.</li>
+<li>The lifecycle agent reads the index at the same configured <code>--cloud-groups-index-path</code> (default <code>&lt;property-root-path&gt;/property/cloud/cloud_groups_index.json</code>) on startup and on every scheduled cycle.</li>
 <li>It immediately targets only the groups marked with <code>cloud_storage != nil</code>, bypassing all non-cloud groups with zero directory traversal overhead.</li>
 <li>For each marked group, it inspects local closed segments (<code>seg-YYYYMMDD</code>). When a segment&rsquo;s time boundary exceeds its current stage TTL, the agent branches to the <strong>Agent for Cloud Offloading</strong>.</li>
 </ol>
@@ -3346,7 +3345,7 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
 <p>A dedicated automated E2E test suite (gRPC metadata + MinIO-backed data/storage tests) is developed simultaneously alongside subsystem implementation to validate failure boundaries, tune thresholds, and confirm production defaults:</p>
 <ol>
 <li><strong>Group Cloud Storage Guardrails &amp; Preflight Canary Probe (gRPC, <code>I-0</code>/<code>I-1</code>, Implemented in <code>banyand/liaison/grpc/registry_test.go</code>)</strong>: Live <code>GroupRegistryService</code> round-trip verifying <code>Create</code> persists <code>CloudStorage</code>, <code>Update</code> rejects <code>cloud_storage.target</code> and <code>cloud_storage.prefix</code> mutations, mutable field updates (<code>identity</code>, <code>verify_on_save</code>) succeed against an in-process STS + S3 server, and <code>AccessDenied</code>/<code>NoSuchBucket</code> failures reject <code>Create</code> without persisting the group.</li>
-<li><strong>Cloud Index Sync &amp; Recovery (MinIO, <code>I-2</code>, Pending)</strong>: Verify <code>cloud_groups_index.json</code> updates atomically on cloud group create/update/delete and rebuilds cleanly from <code>GroupRegistry</code> when deleted or corrupted.</li>
+<li><strong>Cloud Index Sync &amp; Recovery (MinIO, <code>I-2</code>, Pending)</strong>: Verify <code>cloud_groups_index.json</code> updates atomically on cloud group create/update/delete and rebuilds cleanly from <code>GroupRegistry</code> on node startup when deleted, corrupted, or stale.</li>
 <li><strong>Independent Uploads from Divergent Replicas</strong>: Multiple replicas holding divergent local data (e.g. <code>{A, B, D}</code> on node 1 vs <code>{A, C, D}</code> on node 2) independently upload to <code>shard-&lt;id&gt;/replicas/&lt;node_id&gt;/</code> and safely prune local files upon remote durability confirmation.</li>
 <li><strong>Node Restart under Same Node ID</strong>: Interrupted upload recovers using <code>cloud_offload_progress.json</code> and resumes into the same replica namespace without duplicating or corrupting parts.</li>
 <li><strong>Concurrent Uploads and Compaction</strong>: Background compactor merges replica parts A and B while replica C concurrently offloads; verify query reader sees <code>merged(A, B) + C</code>.</li>
