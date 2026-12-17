@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="7763">
+  <meta itemprop="wordCount" content="8693">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2336,7 +2336,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 8858609</div>
+                  <div class="commit-id">Commit Id: a53b3df</div>
                 
 
 
@@ -2439,7 +2439,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <li><strong>Thanos-Style Crash Recovery Switch</strong>: Checkpoint tracking (<code>cloud_offload_progress.json</code>) paired with a 3-mode switch (<code>auto</code>, <code>restart</code>, <code>halt-and-alert</code>) ensures unattended Kubernetes pods never hang on interactive prompts after power cuts or restarts.</li>
 <li><strong>Zero-Staging HTTP Range-GET Query Path</strong>: Data nodes never download multi-gigabyte segment archives. Columnar slices (<code>timestamps.bin</code>, <code>fv.bin</code>) stream on demand via an L1 RAM / L2 NVMe block cache (<code>FileCache</code>).</li>
 <li><strong>Cross-Replica Compactor &amp; Delayed GC</strong>: Out-of-band maintenance worker merges parts across replica namespaces using native merge algorithms, publishing consolidated manifests with a 1-hour delayed deletion queue protecting active readers.</li>
-<li><strong>Encapsulated Dual Upload Strategy &amp; Shared Driver Reuse</strong>: Reuses existing <code>pkg/fs/remote/aws</code> (<code>s3FS</code>) and <code>config.S3Config</code>, adding <code>Endpoint</code> and <code>UsePathStyle</code> for MinIO/Ceph compatibility. Encapsulates the dual upload strategy (single PUT for &lt; 16 MB vs chunked multipart for ≥ 16 MB) completely inside <code>s3FS.Upload()</code> via AWS SDK v2 <code>manager.Uploader</code>. High-level callers (<code>backup</code> and <code>lifecycle</code>) stay completely decoupled from MPU state and call <code>fs.Upload(ctx, path, reader)</code> uniformly. Extends <code>remote.FS</code> with targeted sub-interfaces (<code>StatFS</code>, <code>RangeReaderFS</code>), omitting <code>MultipartFS</code> from public caller interfaces.</li>
+<li><strong>Encapsulated Dual Upload Strategy &amp; Shared Driver Reuse</strong>: Reuses existing <code>pkg/fs/remote/aws</code> (<code>s3FS</code>) and <code>config.S3Config</code>, adding <code>Endpoint</code> and <code>UsePathStyle</code> for MinIO/Ceph compatibility. Encapsulates the dual upload strategy (single PUT for &lt; 16 MB vs chunked Multipart Upload for ≥ 16 MB) completely inside <code>s3FS.Upload()</code> via AWS SDK v2 <code>manager.Uploader</code>. High-level callers (<code>backup</code> and <code>lifecycle</code>) stay completely decoupled from Multipart Upload state and <code>upload_id</code> tokens, calling <code>fs.Upload(ctx, path, reader)</code> uniformly. Extends <code>remote.FS</code> with targeted optional sub-interfaces (<code>StatFS</code>, <code>RangeReaderFS</code>, <code>IncompleteUploadCleaner</code>), omitting granular <code>MultipartFS</code> from public caller interfaces.</li>
 </ol>
 <h3 id="unified-storage-hierarchy--side-residence-mapping">Unified Storage Hierarchy &amp; Side Residence Mapping</h3>
 <pre tabindex="0"><code>├── Local Active Storage (RAM &amp; NVMe) ─────────────────────────────────┐
@@ -2580,7 +2580,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
       <tr>
           <td style="text-align: left"><strong>Invalid IAM Role / Missing Permissions</strong></td>
           <td style="text-align: left">Offloader or Query engine fails with 403 Access Denied.</td>
-          <td style="text-align: left">Optional preflight probe catches permission gaps at schema creation. If probe is disabled, offloader fails fast during startup and logs exact missing IAM action (<code>s3:PutObject</code>, <code>s3:GetObject</code>, or <code>s3:DeleteObject</code>).</td>
+          <td style="text-align: left">Optional preflight probe catches core permission gaps (<code>s3:PutObject</code>, <code>s3:GetObject</code>, <code>s3:DeleteObject</code>) at schema creation. Scheduled orphan Multipart Upload cleanup additionally requires <code>s3:ListBucketMultipartUploads</code> (bucket) and <code>s3:AbortMultipartUpload</code> / <code>s3:ListMultipartUploadParts</code> (object) on the lifecycle role; if absent, the sweep logs a warning and increments an error meter without blocking offloading.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Transient Network Outage During Preflight Probe</strong></td>
@@ -2773,7 +2773,7 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
   <tbody>
       <tr>
           <td style="text-align: left"><strong>Agent Crash Mid-Upload</strong></td>
-          <td style="text-align: left">Incomplete segment in S3; orphaned MPU chunks.</td>
+          <td style="text-align: left">Incomplete segment in S3; orphaned Multipart Upload chunks.</td>
           <td style="text-align: left">Governed by `&ndash;lifecycle-resume-mode=auto</td>
       </tr>
       <tr>
@@ -2842,7 +2842,7 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
 </ol>
 <h5 id="mode-b-restart-clean-slate">Mode B: <code>restart</code> (Clean Slate)</h5>
 <ol>
-<li><strong>Remote Purge</strong>: Calls <code>s3.AbortMultipartUpload</code> on all active sessions and deletes any staged part files under that segment prefix in S3.</li>
+<li><strong>Remote Purge</strong>: If the backend implements <code>remote.IncompleteUploadCleaner</code>, calls <code>AbortIncompleteUploads(ctx, replicaSegmentPrefix, 0)</code> strictly scoped to <code>&lt;prefix&gt;/&lt;catalog&gt;/&lt;group&gt;/seg-&lt;suffix&gt;/shard-&lt;id&gt;/replicas/&lt;node_id&gt;/</code> (only after stopping and draining uploads for that segment and establishing exclusive ownership of the replica prefix, including fencing any previous process using the same node ID). Cleanup uses a separate bounded context and verifies reclamation as described below. On cleanup failure, retain the checkpoint and retry or alert; do not reset local state or start replacement uploads. After successful cleanup, delete staged part files under that prefix in S3.</li>
 <li><strong>Local Reset</strong>: Deletes <code>cloud_offload_progress.json</code>.</li>
 <li><strong>Fresh Execution</strong>: Re-queues the sealed segment for clean, full pre-compaction and upload from Part 1.</li>
 </ol>
@@ -2854,17 +2854,28 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-bash" data-lang="bash"><span style="display:flex;"><span>bydbctl lifecycle resume --group<span style="color:#0550ae">=</span>sw_metric --segment<span style="color:#0550ae">=</span>seg-20260601 --mode<span style="color:#0550ae">=</span>auto
 </span></span></code></pre></div></li>
 </ol>
-<h4 id="step-3-global-s3-multipart-upload-mpu-garbage-collector">Step 3: Global S3 Multipart Upload (MPU) Garbage Collector</h4>
-<p>S3 chunks from incomplete Multipart Uploads consume billable storage indefinitely unless explicitly committed or aborted.</p>
+<h4 id="step-3-scheduled-s3-multipart-upload-garbage-collector">Step 3: Scheduled S3 Multipart Upload Garbage Collector</h4>
+<p>Because <code>s3FS.Upload()</code> encapsulates <code>manager.Uploader</code> and never returns <code>upload_id</code> to callers, incomplete Multipart Upload cleanup operates in two explicit layers:</p>
 <ul>
-<li>On agent startup and once every 24 hours, the manager runs an out-of-band sweep:
+<li><strong>In-Process Errors &amp; Cancellation</strong>: <code>manager.Uploader</code> keeps <code>LeavePartsOnError: false</code> (default), which attempts abort on failure but does not guarantee cleanup. The SDK uses the upload context for abort and ignores abort errors; cancellation, network failures, or denied permissions can therefore leave orphaned parts even without a process crash. The scheduled sweep covers these leftovers as well as hard crashes. Any driver-level cleanup retry must use its own bounded context rather than the canceled upload context. See the <a href="https://github.com/aws/aws-sdk-go-v2/blob/main/feature/s3/manager/upload.go">SDK implementation</a>.</li>
+<li><strong>Hard Crashes (<code>SIGKILL</code> / OOM / Node Reboot)</strong>: Uncommitted Multipart Upload chunks remain invisible to normal <code>ListObjects</code>/<code>DeleteObject</code> calls and consume billable storage indefinitely until explicitly aborted. S3 itself acts as the source of truth for active upload IDs.</li>
+<li><strong>Explicit Scheduled Sweep</strong>: Orphan cleanup is <strong>not immediate</strong> after a crash in <code>auto</code> mode—it runs strictly as a <strong>scheduled background sweep</strong> on agent startup and on a periodic 24-hour ticker. If the backend implements <code>remote.IncompleteUploadCleaner</code>, the manager calls <code>AbortIncompleteUploads(ctx, clusterPrefix, orphanTTL)</code> (where <code>orphanTTL</code> defaults to <code>--lifecycle-orphan-mpu-ttl=24h</code>):
 <ol>
-<li>Issues <code>s3.ListMultipartUploads</code> under the cluster&rsquo;s bucket prefix.</li>
-<li>Identifies any orphaned upload sessions initiated by BanyanDB older than <code>--lifecycle-orphan-mpu-ttl=24h</code>.</li>
-<li>Executes <code>s3.AbortMultipartUpload</code>, purging orphaned cloud chunks to zero byte waste.</li>
+<li>Paginates <code>s3.ListMultipartUploads</code> under <code>clusterPrefix</code> (<code>KeyMarker</code> / <code>UploadIdMarker</code> until <code>!IsTruncated</code>, since S3 caps responses at 1,000 entries per page).</li>
+<li>Selects sessions initiated before a fixed sweep cutoff (<code>sweepStart - olderThan</code>). Age alone does not establish abandonment. Before enabling a shared-prefix sweep, every writer under that prefix (including backup and compaction if they share it) MUST enforce a maximum total upload lifetime, including retries. The cleanup TTL MUST exceed that lifetime plus a safety margin covering clock skew and in-flight request drain time. Validate this relationship across the shared namespace; if these bounds cannot be enforced for every writer, disable the shared-prefix sweep and report the configuration error. A positive TTL alone is not sufficient protection. Scheduled sweeps MUST NEVER use <code>olderThan = 0</code> on a shared prefix; zero is reserved for the exclusively owned, quiesced restart scope above.</li>
+<li>Executes <code>s3.AbortMultipartUpload</code> per matched <code>(Key, UploadId)</code> and verifies cleanup with paginated <code>s3.ListParts</code>. A successful abort response alone is insufficient: in-flight part requests can still succeed. With writers stopped or past the enforced lifetime and drain margin, retry abort and verification with bounded backoff until the part list is empty or verification returns <code>NoSuchUpload</code>. Treat <code>NoSuchUpload</code> idempotently, but do not interpret an abort response as a storage-usage measurement. If verification fails or the cleanup deadline expires, return an error, emit the cleanup error meter, and leave the session eligible for a later sweep. See <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html">AWS abort semantics</a>.</li>
 </ol>
 </li>
+<li><strong>Operator Caveat — Re-Uploading Before the Scheduled Sweep</strong>: Because orphan cleanup runs on a delayed schedule (24-hour TTL by default), <strong>operators must be careful before immediately restarting or re-uploading after a mid-upload crash</strong>. If the interrupted half-uploaded Multipart Upload is large (e.g. a multi-gigabyte columnar block), starting a fresh upload in <code>auto</code> mode before the scheduled sweep expires the old session means S3 will hold <strong>both</strong> the abandoned half-uploaded chunks and the new upload concurrently until the next sweep runs—causing temporary storage quota or billing spikes. When reclaiming space before retrying matters, use <code>--lifecycle-resume-mode=restart</code>, which attempts cleanup immediately within its exclusively owned replica segment prefix and waits for verified cleanup before uploading. This is not a guarantee of instantaneous reclamation or immediate changes in billing/quota metrics; unavailable S3 or missing permissions can delay recovery.</li>
+<li><strong>Required IAM Permissions &amp; Bucket Fallback</strong>:
+<ul>
+<li>Least-privilege lifecycle roles MUST include <code>s3:ListBucketMultipartUploads</code> (bucket resource) and <code>s3:AbortMultipartUpload</code> and <code>s3:ListMultipartUploadParts</code> (object resources).</li>
+<li>An S3 Bucket Lifecycle Rule (<code>AbortIncompleteMultipartUpload</code>) can provide fallback cleanup while the agent is offline. Scope it to managed upload prefixes and choose its age threshold using the same enforced upload-lifetime and safety-margin bounds. One day is suitable only if it exceeds those bounds for every affected writer; otherwise increase it or leave the rule disabled. Bucket lifecycle expiration also uses initiation age, not writer liveness.</li>
 </ul>
+</li>
+</ul>
+<h4 id="cleanup-verification-requirements">Cleanup Verification Requirements</h4>
+<p>Fault-injection tests MUST cover a live upload crossing the age threshold (unsafe lifetime/TTL configurations are rejected), cancellation followed by failed SDK abort, an in-flight part completing during abort, paginated part verification, concurrent sweep <code>NoSuchUpload</code>, and denied <code>ListMultipartUploadParts</code>. Verify bounded retries and error metrics, and that failed <code>restart</code> cleanup preserves its checkpoint and does not begin replacement uploads.</p>
 <h3 id="4-theoretical-failures--edge-cases-1">4. Theoretical Failures &amp; Edge Cases</h3>
 <table>
   <thead>
@@ -2882,8 +2893,13 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
       </tr>
       <tr>
           <td style="text-align: left"><strong>S3 Returns <code>NoSuchUpload</code> on Abort</strong></td>
-          <td style="text-align: left">Agent attempts to abort an MPU that already expired on S3.</td>
+          <td style="text-align: left">Agent attempts to abort a Multipart Upload that already expired on S3.</td>
           <td style="text-align: left">Idempotent handling: <code>NoSuchUpload</code> errors are treated as successful deletions; execution proceeds without failing.</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Missing Multipart Upload Cleanup IAM Permissions (<code>403 AccessDenied</code>)</strong></td>
+          <td style="text-align: left">Scheduled orphan Multipart Upload sweep cannot list or abort dangling uploads.</td>
+          <td style="text-align: left">Non-fatal to segment offloading: logs a structured warning naming <code>s3:ListBucketMultipartUploads</code> / <code>s3:AbortMultipartUpload</code> / <code>s3:ListMultipartUploadParts</code> and increments a cleanup error meter (<code>pkg/meter</code>) so operators detect billing leaks early.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Repeated Crash Loop on Same Part</strong></td>
@@ -2898,7 +2914,7 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
   </tbody>
 </table>
 <h3 id="5-conclusion-1">5. Conclusion</h3>
-<p>Subsystem 3 ensures BanyanDB remains truly hands-off and production-grade. By combining an industry-standard 3-way configurable recovery switch (<code>auto</code>, <code>restart</code>, <code>halt-and-alert</code>) modeled on Thanos, Doris, and Databricks with atomic local checkpoints and background S3 MPU garbage collection, it guarantees zero unattended pod freezes, zero cloud billing leaks from dangling chunks, and deterministic recovery after infrastructure crashes.</p>
+<p>Subsystem 3 ensures BanyanDB remains truly hands-off and production-grade. By combining an industry-standard 3-way configurable recovery switch (<code>auto</code>, <code>restart</code>, <code>halt-and-alert</code>) modeled on Thanos, Doris, and Databricks with atomic local checkpoints and background S3 MPU garbage collection, it avoids interactive recovery prompts and provides bounded cleanup attempts with observable failures. Reclamation depends on S3 availability, permissions, and safe upload-lifetime bounds; failed cleanup can retain billable parts until a later successful sweep.</p>
 <hr>
 <h2 id="subsystem-4-data-node-query-engine--two-tier-caching-layer-banyandinternalstorage">Subsystem 4: Data Node Query Engine &amp; Two-Tier Caching Layer (<code>banyand/internal/storage</code>)</h2>
 <h3 id="1-introduction-3">1. Introduction</h3>
@@ -3093,12 +3109,12 @@ $$\text{Priority Score} = \frac{\text{Part Count}}{\text{Compaction Level} + 1}$
 <li><strong>Transparent Execution</strong>:
 <ul>
 <li>Files &lt; 16 MB: The uploader automatically executes a single, fast <code>PutObject</code> call in memory.</li>
-<li>Files ≥ 16 MB: The uploader automatically initiates a Multipart Upload, streaming 8 MB chunks concurrently with bounded memory buffers (<code>PartSize: 8MB</code>, <code>Concurrency: 4</code>), completing or aborting the upload on error.</li>
+<li>Files ≥ 16 MB: The uploader automatically initiates a Multipart Upload, streaming 8 MB chunks concurrently with bounded memory buffers (<code>PartSize: 8MB</code>, <code>Concurrency: 4</code>, <code>LeavePartsOnError: false</code>), attempting best-effort abort on in-process errors or context cancellation; scheduled cleanup handles failed aborts as described in Subsystem 3.</li>
 </ul>
 </li>
 </ul>
 <h4 id="step-3-capability-sub-interface-extensions-on-remotefs">Step 3: Capability Sub-Interface Extensions on <code>remote.FS</code></h4>
-<p>To keep <code>remote.FS</code> minimal while supporting verification and query Range-GETs, targeted capability sub-interfaces are introduced:</p>
+<p>To keep <code>remote.FS</code> minimal while supporting verification, query Range-GETs, and post-crash orphan Multipart Upload cleanup, targeted optional capability sub-interfaces are introduced:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-go" data-lang="go"><span style="display:flex;"><span><span style="color:#57606a">// StatFS provides metadata inspection for pre-pruning integrity audits.</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#cf222e">type</span><span style="color:#fff"> </span><span style="color:#1f2328">StatFS</span><span style="color:#fff"> </span><span style="color:#cf222e">interface</span><span style="color:#fff"> </span><span style="color:#1f2328">{</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#1f2328">remote</span><span style="color:#1f2328">.</span><span style="color:#1f2328">FS</span><span style="color:#fff">
@@ -3110,10 +3126,19 @@ $$\text{Priority Score} = \frac{\text{Part Count}}{\text{Compaction Level} + 1}$
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#1f2328">remote</span><span style="color:#1f2328">.</span><span style="color:#1f2328">FS</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#6639ba">DownloadRange</span><span style="color:#1f2328">(</span><span style="color:#1f2328">ctx</span><span style="color:#fff"> </span><span style="color:#1f2328">context</span><span style="color:#1f2328">.</span><span style="color:#1f2328">Context</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#1f2328">path</span><span style="color:#fff"> </span><span style="color:#cf222e">string</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#1f2328">offset</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#1f2328">length</span><span style="color:#fff"> </span><span style="color:#cf222e">int64</span><span style="color:#1f2328">)</span><span style="color:#fff"> </span><span style="color:#1f2328">(</span><span style="color:#1f2328">io</span><span style="color:#1f2328">.</span><span style="color:#1f2328">ReadCloser</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#cf222e">error</span><span style="color:#1f2328">)</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">// IncompleteUploadCleaner reaps abandoned Multipart Uploads under a prefix without</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">// exposing backend-specific upload_id tokens to callers. Positive ages require</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">// enforced writer lifetime bounds; zero requires an exclusively owned, quiesced</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#57606a">// prefix. Return an error if abort or bounded reclamation verification fails.</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#cf222e">type</span><span style="color:#fff"> </span><span style="color:#1f2328">IncompleteUploadCleaner</span><span style="color:#fff"> </span><span style="color:#cf222e">interface</span><span style="color:#fff"> </span><span style="color:#1f2328">{</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span><span style="color:#6639ba">AbortIncompleteUploads</span><span style="color:#1f2328">(</span><span style="color:#1f2328">ctx</span><span style="color:#fff"> </span><span style="color:#1f2328">context</span><span style="color:#1f2328">.</span><span style="color:#1f2328">Context</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#1f2328">prefix</span><span style="color:#fff"> </span><span style="color:#cf222e">string</span><span style="color:#1f2328">,</span><span style="color:#fff"> </span><span style="color:#1f2328">olderThan</span><span style="color:#fff"> </span><span style="color:#1f2328">time</span><span style="color:#1f2328">.</span><span style="color:#1f2328">Duration</span><span style="color:#1f2328">)</span><span style="color:#fff"> </span><span style="color:#cf222e">error</span><span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span><span style="color:#fff">
 </span></span></span></code></pre></div><ul>
 <li><strong><code>StatFS</code> Implementation</strong>: Implemented in <code>s3FS</code> via <code>s3.HeadObjectInput</code>. Enables the lifecycle offloader to verify remote byte size against local NVMe files before executing safe pruning (<code>os.RemoveAll</code>).</li>
 <li><strong><code>RangeReaderFS</code> Implementation</strong>: Implemented in <code>s3FS</code> via <code>s3.GetObjectInput{Range: aws.String(fmt.Sprintf(&quot;bytes=%d-%d&quot;, offset, offset+length-1))}</code>. Enables the query engine to stream columnar blocks without full segment staging.</li>
-<li><strong><code>MultipartFS</code> Omission</strong>: Explicitly omitted from caller interfaces because MPU lifecycle management is fully encapsulated within <code>s3FS.Upload()</code>.</li>
+<li><strong><code>IncompleteUploadCleaner</code> Implementation</strong>: Implemented only by backends that retain uncommitted Multipart Uploads indefinitely (<code>s3FS</code>, via paginated <code>s3.ListMultipartUploads</code>, <code>s3.AbortMultipartUpload</code>, and bounded <code>s3.ListParts</code> verification/retry, with <code>NoSuchUpload</code> handled idempotently). Non-S3 backends (<code>local</code>, <code>gcp</code>, <code>azure</code>) omit it rather than implementing no-op stubs.</li>
+<li><strong><code>MultipartFS</code> Omission</strong>: Explicitly omitted from caller interfaces because normal Multipart Upload lifecycle management (<code>CreateMultipart</code>, <code>UploadPart</code>, <code>CompleteMultipart</code>) stays fully encapsulated within <code>s3FS.Upload()</code>.</li>
 </ul>
 <h4 id="step-4-backup-subsystem-integration--5-gib-cap-elimination">Step 4: Backup Subsystem Integration &amp; 5 GiB Cap Elimination</h4>
 <p>BanyanDB&rsquo;s existing backup command (<code>banyand/backup/backup.go</code>) calls <code>fs.Upload()</code> to archive segment and snapshot data. By upgrading <code>s3FS.Upload()</code> with the encapsulated uploader:</p>
@@ -3283,7 +3308,7 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
       <tr>
           <td style="text-align: left"><strong>Remote Driver (<code>pkg/fs/remote/aws</code>)</strong></td>
           <td style="text-align: left">Basic <code>s3FS</code> with single <code>PutObject</code>, AWS default config.</td>
-          <td style="text-align: left">Encapsulated dual-strategy <code>s3FS.Upload()</code> (<code>manager.Uploader</code>), <code>StatFS</code> (<code>s3.HeadObject</code>), <code>RangeReaderFS</code> (<code>s3.GetObjectInput{Range}</code>), <code>Endpoint</code> &amp; <code>UsePathStyle</code> config for MinIO/Ceph.</td>
+          <td style="text-align: left">Encapsulated dual-strategy <code>s3FS.Upload()</code> (<code>manager.Uploader</code>), <code>StatFS</code> (<code>s3.HeadObject</code>), <code>RangeReaderFS</code> (<code>s3.GetObjectInput{Range}</code>), <code>IncompleteUploadCleaner</code> (<code>ListMultipartUploads</code> + <code>AbortMultipartUpload</code>), <code>Endpoint</code> &amp; <code>UsePathStyle</code> config for MinIO/Ceph.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Backup Subsystem (<code>banyand/backup</code>)</strong></td>
@@ -3311,7 +3336,7 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
       <tr>
           <td style="text-align: left"><strong>Lifecycle Agent crash mid-upload</strong></td>
           <td style="text-align: left">Orphaned chunks in S3; incomplete local state.</td>
-          <td style="text-align: left">Agent reads local <code>cloud_offload_progress.json</code>, aborts abandoned MPU sessions, and resumes missing parts based on <code>--lifecycle-resume-mode</code>.</td>
+          <td style="text-align: left">Agent reads local <code>cloud_offload_progress.json</code> and recovers per <code>--lifecycle-resume-mode</code>: <code>auto</code> re-uploads missing files while the scheduled 24-hour Multipart Upload sweep reaps dangling sessions later; <code>restart</code> immediately calls <code>IncompleteUploadCleaner</code> scoped to that node&rsquo;s replica prefix before re-uploading.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Crash before swapping <code>CURRENT</code></strong></td>
