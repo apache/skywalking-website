@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="8693">
+  <meta itemprop="wordCount" content="8976">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2336,7 +2336,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 5e11467</div>
+                  <div class="commit-id">Commit Id: 851d4f7</div>
                 
 
 
@@ -2744,6 +2744,7 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
 <li><code>lifecycle_oldest_pending_segment_seconds</code>: Gauge tracking elapsed seconds since the oldest uncommitted segment was sealed.</li>
 <li><code>storage_local_disk_free_bytes</code>: Gauge tracking real-time remaining storage capacity on the local data volume.</li>
 <li><code>lifecycle_upload_sla_breach_total</code>: Counter tracking critical SLA breach events.</li>
+<li><code>lifecycle_remote_quota_exceeded_total</code>: Counter tracking non-retryable remote storage quota or disk-full rejections (<code>QuotaExceeded</code>, <code>507 Insufficient Storage</code>).</li>
 </ul>
 <h4 id="3-multi-tier-backpressure-rules">3. Multi-Tier Backpressure Rules</h4>
 <p>Because local segments are strictly retained until full remote manifest commit (via <code>manifests/CURRENT</code>), prolonged S3 outages trigger automatic system-wide self-protection:</p>
@@ -2758,6 +2759,12 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
 <ul>
 <li>When free disk space drops below <code>5%</code>, the ingest gateway triggers backpressure (rate-limiting or temporarily rejecting incoming write batches with <code>RESOURCE_EXHAUSTED</code>).</li>
 <li><em>Rationale</em>: Prevents unhandled OS <code>ENOSPC</code> (No space left on device) crashes that corrupt write-ahead logs and active MemTables.</li>
+</ul>
+</li>
+<li><strong>Remote Storage Quota Exhaustion (<code>QuotaExceeded</code> / <code>507 Insufficient Storage</code>)</strong>:
+<ul>
+<li>When S3-compatible storage (e.g., MinIO, Ceph RGW) rejects an upload due to a bucket quota or backend disk-full error, the offloader treats it as <strong>non-retryable</strong> (zero SDK retries), immediately aborts the active Multipart Upload (<code>LeavePartsOnError: false</code>), retains local segments, trips a cooldown circuit breaker for that target/group, logs a critical error, and increments <code>lifecycle_remote_quota_exceeded_total</code>.</li>
+<li>Retaining segments locally causes the <code>&lt;20%</code> and <code>&lt;5%</code> local-disk watermarks above to automatically propagate backpressure upstream to compaction and ingestion until remote space or quota is restored.</li>
 </ul>
 </li>
 </ol>
@@ -2785,6 +2792,11 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
           <td style="text-align: left"><strong>S3 503 SlowDown / Rate Limiting</strong></td>
           <td style="text-align: left">Migration pipeline stalls under S3 request throttling.</td>
           <td style="text-align: left">Client utilizes AWS SDK v2 full-jitter exponential backoff <code>(full jitter: randomized sleep between 0 and exponential ceiling to prevent thundering herds)</code>.</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>S3 Quota Exceeded / Storage Full (<code>QuotaExceeded</code>, <code>507</code>)</strong></td>
+          <td style="text-align: left">On-prem S3 bucket quota or underlying volume is full; retries would cause request storms.</td>
+          <td style="text-align: left">Classified as <strong>non-retryable</strong> in the S3 driver (<code>IsErrorRetryable</code> $\to$ <code>false</code>). Offloader aborts the active upload cleanly, keeps local segments intact, trips a target cooldown circuit breaker, increments <code>lifecycle_remote_quota_exceeded_total</code>, and lets local <code>&lt;20%</code> / <code>&lt;5%</code> watermarks propagate backpressure.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Prolonged Remote Storage Outage / Slowdown</strong></td>
@@ -3154,11 +3166,12 @@ $$\text{Priority Score} = \frac{\text{Part Count}}{\text{Compaction Level} + 1}$
 <li>Configures pre-warmed HTTP/2 persistent connection pools.</li>
 <li>Uses persistent TCP keep-alive probes to maintain warm connections to S3 endpoints, slashing round-trip TLS negotiation overhead.</li>
 </ul>
-<h4 id="step-6-full-jitter-exponential-backoff">Step 6: Full-Jitter Exponential Backoff</h4>
+<h4 id="step-6-full-jitter-exponential-backoff--non-retryable-quota-classification">Step 6: Full-Jitter Exponential Backoff &amp; Non-Retryable Quota Classification</h4>
 <p>To handle S3 <code>503 SlowDown</code> throttling during high-throughput migration bursts:
 $$\text{Sleep} = \text{random}(0, \min(\text{MaxBackoff}, \text{Base} \times 2^{\text{attempt}}))$$</p>
 <ul>
 <li>Full jitter prevents synchronized thundering herd retries across data nodes.</li>
+<li><strong>Non-Retryable Capacity Errors</strong>: Storage-exhaustion responses (<code>QuotaExceeded</code>, HTTP <code>507 Insufficient Storage</code>, and MinIO bucket-quota/disk-full rejections) are explicitly classified as non-retryable (<code>IsErrorRetryable</code> $\to$ <code>false</code>) so the driver fails fast without burning <code>--s3-max-retries</code> or amplifying load.</li>
 </ul>
 <h4 id="progressive-backend-compatibility">Progressive Backend Compatibility</h4>
 <p>To support private clouds and hybrid environments alongside AWS S3, the driver provides standard compatibility flags (<code>--s3-endpoint</code> and <code>--s3-use-path-style=true</code>).</p>
@@ -3177,6 +3190,11 @@ $$\text{Sleep} = \text{random}(0, \min(\text{MaxBackoff}, \text{Base} \times 2^{
           <td style="text-align: left"><strong>S3 503 SlowDown / Rate Limiting</strong></td>
           <td style="text-align: left">Spike in request latency during heavy traffic.</td>
           <td style="text-align: left">Handled automatically via SDK v2 standard retry policy with full jitter and configurable max retry limits (<code>--s3-max-retries=5</code>).</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>S3 Quota Exceeded / Storage Full (<code>QuotaExceeded</code>, <code>507</code>)</strong></td>
+          <td style="text-align: left">Remote bucket quota or storage volume exhausted.</td>
+          <td style="text-align: left">Classified as <strong>non-retryable</strong> (<code>IsErrorRetryable</code> $\to$ <code>false</code>); fails immediately so the offloader can trip its cooldown circuit breaker without retry storms.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Stale TCP Connection Resets</strong></td>
@@ -3352,6 +3370,11 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
           <td style="text-align: left"><strong>S3 503 SlowDown / Throttling</strong></td>
           <td style="text-align: left">Request latency spike.</td>
           <td style="text-align: left">S3 client applies exponential backoff with full jitter (AWS SDK v2 standard) with pooled HTTP/2 transports.</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>S3 Quota Exceeded / Storage Full (<code>QuotaExceeded</code>, <code>507</code>)</strong></td>
+          <td style="text-align: left">Bucket quota or remote disk full; uploads cannot succeed.</td>
+          <td style="text-align: left">Driver treats error as <strong>non-retryable</strong> (zero retries); offloader aborts active Multipart Upload, retains local segments, trips a cooldown circuit breaker, and lets <code>&lt;20%</code> / <code>&lt;5%</code> local-disk watermarks backpressure compaction and ingest.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Local Cache Corruption</strong></td>
