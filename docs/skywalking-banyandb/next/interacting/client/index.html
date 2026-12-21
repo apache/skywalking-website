@@ -39,7 +39,7 @@ The liaison acts as a gateway node that routes client requests and coordinates i
 Through this connection, clients can query existing data or perform bulk data writes.
 All Protocol Buffer (.proto) definitions used by the client are maintained in the
 BanyanDB Client Proto Definitions Repository.">
-  <meta itemprop="wordCount" content="243">
+  <meta itemprop="wordCount" content="624">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Client APIs">
   <meta name="twitter:description" content="Client APIs Clients can connect to the BanyanDB server — or to a liaison node in a cluster deployment — via gRPC or HTTP.
@@ -2348,7 +2348,7 @@ BanyanDB Client Proto Definitions Repository.">
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 851d4f7</div>
+                  <div class="commit-id">Commit Id: 1d08450</div>
                 
 
 
@@ -2421,6 +2421,22 @@ Each write request must strictly follow the schema definitions defined in the da
 See <a href="./../bydbctl/schema/stream#server-generated-element-id">Server-Generated Element ID</a> for writing stream data without an explicit element ID.</p>
 <h2 id="write-specifications">Write Specifications</h2>
 <p>As of 0.10.0, BanyanDB supports write specifications for <a href="../../concept/data-model#streams">Stream</a>, <a href="../../concept/data-model#measures">Measure</a>, and <a href="../../concept/data-model#traces">Trace</a> models. These specifications describe how the write payload maps to the schema, such as tag and field ordering, enabling the server to correctly interpret and validate the write operation.</p>
+<h2 id="streamed-trace-queries">Streamed trace queries</h2>
+<p><code>TraceService.Query</code> returns the whole result in one message. <code>TraceService.StreamQuery</code> runs the same <code>QueryRequest</code> and returns the traces as they are merged, so a large result needs little memory on the server and the first traces arrive before the scan ends.</p>
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>rpc StreamQuery(StreamQueryRequest) returns (stream StreamQueryResponse)
+</span></span></code></pre></div><p>A successful stream is a fixed sequence of events:</p>
+<ol>
+<li>One <code>header</code> with the status of each group, the effective chunk options and limit, and <code>result_semantics</code>.</li>
+<li>Any number of <code>chunk</code> events. A trace is never split over two chunks. <code>progress</code> events may come between them when <code>progress_interval_ms</code> is set.</li>
+<li>One <code>trailer</code> with the counters and the reason the stream completed. It also holds the execution trace if the query asked for one.</li>
+</ol>
+<p>Read until the trailer. A stream that ends without one has failed: the gRPC status tells why, and the traces received so far are only a part of the result.</p>
+<p><code>StreamOptions</code> has no effect on the result, only on its delivery: <code>max_chunk_rows</code> and <code>max_chunk_bytes</code> (2 MiB by default) bound a chunk. A single trace larger than the byte target is sent in a chunk of its own, so allow for it in the maximum receive size of the client.</p>
+<p>In a group with lifecycle stages, the pieces of one trace may be on data nodes of different stages with different sort keys. The header then announces <code>STREAM_RESULT_SEMANTICS_TRACE_EQUAL_KEY_RUNS</code>: a trace ID can come again later in the stream, and a client that needs whole traces joins the entries by trace ID. Each entry counts toward the limit.</p>
+<p>A client that reads slowly holds the scans back and no data is dropped. Cancel the call to stop the scans early.</p>
+<p>A stream has no time limit of its own, so set a deadline on the call if you need one. A data node ends a scan that has read nothing for 20 seconds, not counting the time it waits for the client. The scans of <code>Query</code> end after 20 seconds in total.</p>
+<p>Over HTTP, <code>POST /api/v1/trace/data/stream</code> takes the same request as JSON and answers with one JSON object per line. Each line has the event under <code>result</code>; a failure after the first line is a last line with <code>error</code> instead.</p>
+<p>A server older than 0.13.0 answers <code>UNIMPLEMENTED</code>. Fall back to <code>Query</code> in that case.</p>
 
 </div>
 
@@ -2458,6 +2474,7 @@ See <a href="./../bydbctl/schema/stream#server-generated-element-id">Server-Gene
         <li><a href="#client-apis">Client APIs</a></li>
         <li><a href="#stream-element-identity">Stream element identity</a></li>
         <li><a href="#write-specifications">Write Specifications</a></li>
+        <li><a href="#streamed-trace-queries">Streamed trace queries</a></li>
       </ul>
     </li>
   </ul>
@@ -14386,6 +14403,8 @@ See <a href="./../bydbctl/schema/stream#server-generated-element-id">Server-Gene
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -14422,6 +14441,8 @@ See <a href="./../bydbctl/schema/stream#server-generated-element-id">Server-Gene
                     
                 </a>
             </div>
+            
+            
             
             
             

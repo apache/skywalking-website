@@ -33,7 +33,7 @@ Milestone split (§1.1). 0.12.0 implements the streaming process behind the exis
   <meta itemprop="name" content="Streaming API： progressive queries and acknowledged write streams">
   <meta itemprop="description" content="Streaming API: progressive queries and acknowledged write streams Status: accepted, not yet implemented. Decisions recorded in §13 on 2026-10-14 and 2026-10-15.
 Milestone split (§1.1). 0.12.0 implements the streaming process behind the existing APIs: the internal Scan transport, chunked emission on data nodes, an incremental merge on the liaison that the existing unary Query RPCs run on, and the Write rework. No query result changes. The public streaming API (StreamQuery, its gateway route, the streaming bydbctl options and BydbQL streaming) targets 0.13.0. This directory also retains the 0.12.0 transport and write-contract background. Implementation order in both milestones: trace, then stream, then measure, one PR per model.">
-  <meta itemprop="wordCount" content="12724">
+  <meta itemprop="wordCount" content="13265">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Streaming API： progressive queries and acknowledged write streams">
   <meta name="twitter:description" content="Streaming API: progressive queries and acknowledged write streams Status: accepted, not yet implemented. Decisions recorded in §13 on 2026-10-14 and 2026-10-15.
@@ -2339,7 +2339,7 @@ Milestone split (§1.1). 0.12.0 implements the streaming process behind the exis
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 851d4f7</div>
+                  <div class="commit-id">Commit Id: 1d08450</div>
                 
 
 
@@ -3101,6 +3101,16 @@ and every 2 s when the request states none), so the two sides cannot disagree an
 flag. A dead or wedged node is still detected within the idle
 timeout, while a slow but live scan is bounded only by the client&rsquo;s own deadline and by
 cancellation.</p>
+<p><strong>The time limit of a trace scan (as built).</strong> A data node used to end every trace scan after 20 s
+of work, so a stream that delivered traces all the time still failed halfway through a large
+range. A streamed trace scan now has a limit on the time without progress instead, 20 s
+(<code>query.ScanTimeout</code>, <code>pkg/query/scan_clock.go</code>). Progress is a read: an index block that was read
+or skipped, a block of index metadata, a part that was searched, a block that was decoded. A
+filter that matches nothing for minutes goes on, and a scan whose read hangs ends with the same
+error as before. The time a chunk waits for its receiver does not count, and is no progress either;
+a heartbeat is none. A data node cannot tell the scan of a unary query from that of a stream, so
+the liaison cancels the scans of a unary query of a cluster after 20 s in total, with no
+change on the wire. A standalone server bounds its unary query as before.</p>
 <h3 id="63-data-flow">6.3 Data flow</h3>
 <pre tabindex="0"><code class="language-mermaid" data-lang="mermaid">sequenceDiagram
     participant C as Client
@@ -3305,6 +3315,56 @@ stream can make no progress for <code>--stream-query-pressure-timeout</code> (de
 interceptor does today, because admitting them would only add footprints to a node that already
 has too little room. The test in §11.3 runs several streams under pressure at once and asserts
 they all progress.</p>
+<p><strong>Batch sizes follow the protector (trace, as built).</strong> Everything a streamed trace query holds is a batch sized in bytes, anew
+for every batch, by one policy, <code>pkg/query/stream_batch.go</code>. A batch is the smallest of its own bound, a quarter of what is left
+of the query&rsquo;s lease, and a quarter of the query&rsquo;s part of the memory the node has left. The lease and the node&rsquo;s memory come
+from the protector, and the admitted queries of a node share what it has left equally. So batches shrink as pressure rises, down
+to one whole trace, and grow again afterwards. The bound is not a target to fill: a batch does not get faster by being larger.</p>
+<table>
+  <thead>
+      <tr>
+          <th>Batch</th>
+          <th>Where</th>
+          <th>Bound</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>block metadata of the traces looked up together</td>
+          <td>data node</td>
+          <td>2 MiB, or 8 MiB when random trace IDs are scattered over the parts; the first one has at most 256 traces</td>
+      </tr>
+      <tr>
+          <td>traces decoded together</td>
+          <td>data node</td>
+          <td>512 KiB</td>
+      </tr>
+      <tr>
+          <td>decoded traces that wait for their chunk</td>
+          <td>data node</td>
+          <td>4 MiB, and the rows and bytes the liaison asked for</td>
+      </tr>
+      <tr>
+          <td>scan chunk asked from each node</td>
+          <td>liaison</td>
+          <td>4 MiB; with less memory, so much that the chunks of all nodes fit a batch</td>
+      </tr>
+      <tr>
+          <td>chunks received ahead</td>
+          <td>liaison</td>
+          <td>2 for each node, while the query holds at most half of its lease</td>
+      </tr>
+      <tr>
+          <td>public chunk</td>
+          <td>liaison</td>
+          <td>the <code>max_chunk_rows</code> and <code>max_chunk_bytes</code> of the request; it is sent earlier with less memory</td>
+      </tr>
+  </tbody>
+</table>
+<p>A batch is charged to the lease until it is given up, with the objects around the decoded content. A trace that does not fit
+fails the query with <code>RESOURCE_EXHAUSTED</code>. The size of a scan chunk is asked for once, when the scan starts, so under pressure
+that comes later the liaison stops receiving ahead instead. The identity state of the query and the index blocks at the current
+key are charged too, but they are not batches.</p>
 <p><strong>What streaming does not bound, stated plainly.</strong></p>
 <ul>
 <li>Aggregation state. A non-bucketed group-by, a TOP, or a liaison reduce holds one entry per
@@ -3700,9 +3760,9 @@ and the merged <code>distributed-querybench.md</code> goes into the PR.</p>
           <td>within 10%</td>
       </tr>
       <tr>
-          <td>list-all, 1M and 2M rows, every engine</td>
-          <td>completion and the query&rsquo;s incremental memory (peak RSS during the timed phase minus the idle RSS after seeding)</td>
-          <td>completes; incremental memory flat across cardinalities, within 20% of the 100k run</td>
+          <td>list-all, 10M rows, every engine</td>
+          <td>completion; the memory the first, cold streamed scan holds on every server, from heap profiles (live heap allocated by the scan, or growth of the live heap over the idle one, whichever is larger); the peak RSS of every server during that scan minus its idle RSS after seeding</td>
+          <td>unary is refused or fails; streaming completes with correct results; in every repetition the scan holds at most 64 MiB on every server and no server&rsquo;s RSS grows by more than 25% of <code>--allowed-bytes</code> (<a href="../trace-benchmark#the-memory-gate">why</a>)</td>
       </tr>
       <tr>
           <td>list-all, 1M rows</td>
@@ -16001,6 +16061,8 @@ requires whole-cluster upgrades, so no fallback is built.</li>
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -16037,6 +16099,8 @@ requires whole-cluster upgrades, so no fallback is built.</li>
                     
                 </a>
             </div>
+            
+            
             
             
             

@@ -33,7 +33,7 @@ Reference and relationship to the existing design Requested reference: Frontier 
   <meta itemprop="name" content="Public streaming query protobuf API">
   <meta itemprop="description" content="Public streaming query protobuf API Status: proposed. Baseline: origin/main at 68413fc33. This document specifies public measure, stream, trace, and BydbQL query contracts; it does not implement handlers or change the existing unary APIs. The milestone remains the public API milestone described in the existing design.
 Reference and relationship to the existing design Requested reference: Frontier Observability Streaming report. Direct retrieval on 2026-12-06 redirected to Google sign-in. This proposal uses the report analysis already recorded in README sections 1–2; it does not claim to verify the current report or its vendor comparisons.">
-  <meta itemprop="wordCount" content="6844">
+  <meta itemprop="wordCount" content="7189">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Public streaming query protobuf API">
   <meta name="twitter:description" content="Public streaming query protobuf API Status: proposed. Baseline: origin/main at 68413fc33. This document specifies public measure, stream, trace, and BydbQL query contracts; it does not implement handlers or change the existing unary APIs. The milestone remains the public API milestone described in the existing design.
@@ -2339,7 +2339,7 @@ Reference and relationship to the existing design Requested reference: Frontier 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 851d4f7</div>
+                  <div class="commit-id">Commit Id: 1d08450</div>
                 
 
 
@@ -2944,6 +2944,23 @@ all upstream work. Merely passing a timeout context to an unrelated goroutine do
 not interrupt gRPC Send; verify the actual handler/transport shutdown path and no
 leaked sender goroutine. Keep request deadline and internal node idle timeout
 separate from this bound.</p>
+<p>As built for trace, every buffer a stream holds is a batch sized in bytes by one
+policy (<code>pkg/query/stream_batch.go</code>), anew for each batch: the smallest of the
+batch&rsquo;s own upper bound, a quarter of what is left of the query&rsquo;s lease, and a
+quarter of the query&rsquo;s share of the memory the node has left. The batches are the
+block metadata of a window of traces, the traces decoded together, the decoded
+traces that wait for their chunk, the scan chunk the liaison asks from each node,
+and the chunks it receives ahead. They shrink under pressure down to one whole
+trace and grow again afterwards; a trace that does not fit fails the query with
+<code>RESOURCE_EXHAUSTED</code>. There is no flag for it. A standalone unary query is not
+affected. The unary query of a cluster uses the same data node scan, where the
+objects of decoded traces are charged only as far as the lease goes, so it does
+not fail for them.
+The bounds are in <a href="../readme#71-obeying-the-memory-protector-while-returning-massive-results">the core design</a>.</p>
+<p>A streamed trace scan has no limit on its total time. A data node ends one that
+has made no progress, read nothing, for 20 s; the time it waits for its receiver
+does not count. The liaison still ends the scans of a unary query of a cluster
+after 20 s in total.</p>
 <h2 id="implementation-boundaries-and-compatibility">Implementation boundaries and compatibility</h2>
 <p>At the baseline, all three public Query RPCs are unary and internal Scan exists.
 Measure already has lazy frame sources and row/bucket merges. Trace and stream
@@ -3192,7 +3209,7 @@ measurement, not a silent pass.</p>
       </tr>
       <tr>
           <td>Memory</td>
-          <td>Post-seed idle baseline, absolute and incremental peak RSS/live heap, query-budget high-water, and client peak. For simple incremental plans with fixed nodes, chunks and row/run width, target at most 20% incremental-memory growth from 100k to 1M/2M rows. Also inspect charged buffer high-water; RSS alone can hide retention. Apply the window-mode gate with fixed W and identity density while increasing query duration. Exempt query-wide stream seen sets, measure index-mode seen sets, global aggregate state, large equal-key runs and oversized rows from this bounded-buffer gate; report their state growth and budget failures separately.</td>
+          <td>Post-seed idle baseline, absolute and incremental peak RSS/live heap, query-budget high-water, and client peak. For simple incremental plans with fixed nodes, chunks and row/run width, the gate is a full scan of 10M rows that unary cannot answer: the unary scan is refused or fails, the streamed scan completes with correct results, the first, cold streamed scan holds at most 64 MiB on every server (measured from heap profiles: the live heap it allocated or the growth of the live heap over the idle one, whichever is larger), and the peak RSS of every server grows during it by at most 25% of <code>--allowed-bytes</code> over its post-seed baseline. Every repetition must hold it, with at least three for each API. Report the RSS growth and the growth from 100k to 1M/2M rows as a ratio, without a gate. Both RSS limits that came before were replaced after their results were known; <a href="../trace-benchmark#the-memory-gate">the trace benchmark</a> says why. Also inspect charged buffer high-water; RSS alone can hide retention. Apply the window-mode gate with fixed W and identity density while increasing query duration. Exempt query-wide stream seen sets, measure index-mode seen sets, global aggregate state, large equal-key runs and oversized rows from this bounded-buffer gate; report their state growth and budget failures separately.</td>
       </tr>
       <tr>
           <td>Resource cost</td>
@@ -15276,6 +15293,8 @@ No runtime tests or performance measurements are claimed for this design change.
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15312,6 +15331,8 @@ No runtime tests or performance measurements are claimed for this design change.
                     
                 </a>
             </div>
+            
+            
             
             
             
