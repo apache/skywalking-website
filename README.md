@@ -133,6 +133,15 @@ OTLP metrics, while its Kubernetes mesh scenario supplies ALS access logs and
 Zipkin traces. Broader receiver capabilities belong in the component details.
 The documentation link comes from `showcase.docs.link`.
 
+`showcase.skill` describes the `skywalking-showcase` skill for AI coding agents, which lives in the Showcase
+repository under `skills/`. Its `install` tabs, `prompts` and `steps` render the "Run the Showcase with your AI
+agent" section of `/get-started/`. Keep its install commands in step with the Showcase's `docs/readme.md`.
+
+`liveDemo` describes the hosted live demo: its `links`, demo account, the `announcement` post and `lastDay`
+(UTC). Through `lastDay`, the home page's "Live demo" box and the strip on `/get-started/` show it; the
+first build after that day drops both, and the daily scheduled build makes that happen within a day. Delete
+the block once the demo is gone.
+
 #### Search and AI answers
 
 The navbar Search button and Command/Ctrl+K open Kapa.ai in search mode, with AI
