@@ -35,7 +35,7 @@ Data Sources Virtual GenAI metrics are derived from distributed tracing data. Sk
   <meta itemprop="description" content="Virtual GenAI Virtual GenAI represents the Generative AI service nodes detected by server agents’ plugins. The performance metrics of the GenAI operations are from the GenAI client-side perspective.
 For example, a Spring AI plugin in the Java agent could detect the latency of a chat completion request. As a result, SkyWalking would show traffic, latency, success rate, token usage (input/output), and estimated cost in the GenAI dashboard.
 Data Sources Virtual GenAI metrics are derived from distributed tracing data. SkyWalking OAP can ingest and analyze trace data adhering to GenAI semantic conventions from the following sources:">
-  <meta itemprop="wordCount" content="1026">
+  <meta itemprop="wordCount" content="1269">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Virtual GenAI">
   <meta name="twitter:description" content="Virtual GenAI Virtual GenAI represents the Generative AI service nodes detected by server agents’ plugins. The performance metrics of the GenAI operations are from the GenAI client-side perspective.
@@ -4307,7 +4307,7 @@ Data Sources Virtual GenAI metrics are derived from distributed tracing data. Sk
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 01ee593</div>
+                  <div class="commit-id">Commit Id: 864f9e1</div>
                 
 
 
@@ -4412,8 +4412,8 @@ As a result, SkyWalking would show traffic, latency, success rate, token usage (
 </ul>
 <h2 id="provider-configuration">Provider Configuration</h2>
 <p>SkyWalking uses <code>gen-ai-config.yml</code> to map model names to providers and configure cost estimation.</p>
-<p>When the <code>gen_ai.provider.name</code> tag is present in the span, it is used directly. Otherwise, SkyWalking matches the model name
-against <code>prefix-match</code> rules to identify the provider. For example, a model name starting with <code>gpt</code> is mapped to <code>openai</code>.</p>
+<p>SkyWalking uses <code>gen_ai.provider.name</code>, then the legacy <code>gen_ai.system</code> tag. If neither names a provider, SkyWalking
+matches the model name against <code>prefix-match</code> rules. For example, a model name starting with <code>gpt</code> is mapped to <code>openai</code>.</p>
 <p>To configure cost estimation, add <code>models</code> with pricing under the provider:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#0550ae">providers</span><span style="color:#1f2328">:</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span>- <span style="color:#0550ae">provider</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>openai<span style="color:#fff">
@@ -4421,9 +4421,29 @@ against <code>prefix-match</code> rules to identify the provider. For example, a
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span>- gpt<span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">  </span><span style="color:#0550ae">models</span><span style="color:#1f2328">:</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">    </span>- <span style="color:#0550ae">name</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span>gpt-4o<span style="color:#fff">
+</span></span></span><span style="display:flex;"><span><span style="color:#fff">      </span><span style="color:#0550ae">aliases</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span><span style="color:#1f2328">[</span>gpt-4o-20*]<span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">      </span><span style="color:#0550ae">input-estimated-cost-per-m</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span><span style="color:#0550ae">2.5</span><span style="color:#fff">    </span><span style="color:#57606a"># estimated cost per 1,000,000 input tokens</span><span style="color:#fff">
 </span></span></span><span style="display:flex;"><span><span style="color:#fff">      </span><span style="color:#0550ae">output-estimated-cost-per-m</span><span style="color:#1f2328">:</span><span style="color:#fff"> </span><span style="color:#0550ae">10</span><span style="color:#fff">    </span><span style="color:#57606a"># estimated cost per 1,000,000 output tokens</span><span style="color:#fff">
-</span></span></span></code></pre></div><h2 id="metrics">Metrics</h2>
+</span></span></span></code></pre></div><h3 id="how-skywalking-selects-a-price">How SkyWalking selects a price</h3>
+<p>Model names and aliases match exactly unless they end in <code>*</code>. For example, <code>gpt-4o</code> matches only
+<code>gpt-4o</code>, and the alias <code>gpt-4o-20*</code> also covers <code>gpt-4o-2024-08-06</code>. An exact match wins over
+any wildcard. Among wildcards, the longest matching prefix wins.</p>
+<p>Prefer exact names. A wildcard can silently assign the wrong price to a future model or a variant
+with a different price. Keep the prefix as narrow as possible. For example, <code>gpt-5.4-20*</code> covers
+dated versions while <code>gpt-5.4-*</code> also covers <code>gpt-5.4-mini</code>.</p>
+<p>SkyWalking selects the price only from providers that configured the best match.</p>
+<ul>
+<li>With one provider, SkyWalking uses its price even if the span names another provider or none.</li>
+<li>With several providers, set <code>gen_ai.provider.name</code> to one of them to select its price.
+SkyWalking uses <code>gen_ai.system</code> only if the provider tag is missing or blank.
+A provider inferred from <code>prefix-match</code> cannot resolve a shared price.</li>
+<li>If no model matches, or a shared price remains ambiguous, the call has no estimated cost. SkyWalking still counts
+calls, latency and token usage.</li>
+</ul>
+<p>The estimated cost metrics cover only the calls with a cost above zero. A call without a price or without tokens does not
+lower the average, and a provider or model with no such call has no cost data.
+Costs are rounded to a millionth of the currency unit, so the cost of a call with only a few tokens can round to zero.</p>
+<h2 id="metrics">Metrics</h2>
 <p>The following metrics are available at the <strong>provider</strong> (service) level:</p>
 <ul>
 <li><code>gen_ai_provider_cpm</code> - Calls per minute</li>
@@ -4432,7 +4452,7 @@ against <code>prefix-match</code> rules to identify the provider. For example, a
 <li><code>gen_ai_provider_latency_percentile</code> - Latency percentiles</li>
 <li><code>gen_ai_provider_input_tokens_sum / avg</code> - Input token usage</li>
 <li><code>gen_ai_provider_output_tokens_sum / avg</code> - Output token usage</li>
-<li><code>gen_ai_provider_total_estimated_cost / avg_estimated_cost</code> - Estimated cost</li>
+<li><code>gen_ai_provider_total_estimated_cost / avg_estimated_cost</code> - Estimated cost of the calls that have one</li>
 </ul>
 <p>The following metrics are available at the <strong>model</strong> (service instance) level:</p>
 <ul>
@@ -4442,7 +4462,7 @@ against <code>prefix-match</code> rules to identify the provider. For example, a
 <li><code>gen_ai_model_ttft_avg / percentile</code> - Time to first token (streaming only)</li>
 <li><code>gen_ai_model_input_tokens_sum / avg</code> - Input token usage</li>
 <li><code>gen_ai_model_output_tokens_sum / avg</code> - Output token usage</li>
-<li><code>gen_ai_model_total_estimated_cost / avg_estimated_cost</code> - Estimated cost</li>
+<li><code>gen_ai_model_total_estimated_cost / avg_estimated_cost</code> - Estimated cost of the calls that have one</li>
 </ul>
 <h2 id="requirement">Requirement</h2>
 <h3 id="version">Version</h3>
@@ -4506,7 +4526,11 @@ To ensure broad compatibility with different OpenTelemetry instrumentation versi
     <li><a href="#data-sources">Data Sources</a>
       <ul>
         <li><a href="#span-contract">Span Contract</a></li>
-        <li><a href="#provider-configuration">Provider Configuration</a></li>
+        <li><a href="#provider-configuration">Provider Configuration</a>
+          <ul>
+            <li><a href="#how-skywalking-selects-a-price">How SkyWalking selects a price</a></li>
+          </ul>
+        </li>
         <li><a href="#metrics">Metrics</a></li>
         <li><a href="#requirement">Requirement</a>
           <ul>
@@ -16444,6 +16468,20 @@ To ensure broad compatibility with different OpenTelemetry instrumentation versi
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -16480,6 +16518,20 @@ To ensure broad compatibility with different OpenTelemetry instrumentation versi
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             
