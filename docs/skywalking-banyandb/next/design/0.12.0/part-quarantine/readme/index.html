@@ -33,7 +33,7 @@ This design defines how a BanyanDB data node behaves when a stored part is damag
   <meta itemprop="name" content="Corrupt Parts： Startup Fail-Stop, Wedge-Proof Background Work and Online Eviction">
   <meta itemprop="description" content="Corrupt Parts: Startup Fail-Stop, Wedge-Proof Background Work and Online Eviction Status: proposed for 0.12.0. This document is PR 1 of the work; the implementation roadmap is in section 11.
 This design defines how a BanyanDB data node behaves when a stored part is damaged: how damage is detected at startup and at runtime, how background work (merge, flush, finalize) stays bounded when inputs are bad, how an operator inspects and removes a damaged part without a restart, and how a node that is already down is repaired offline. It covers trace (core and sidx), stream, measure (including TopN result measures), the native inverted index, property, and lifecycle migration.">
-  <meta itemprop="wordCount" content="3595">
+  <meta itemprop="wordCount" content="3928">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Corrupt Parts： Startup Fail-Stop, Wedge-Proof Background Work and Online Eviction">
   <meta name="twitter:description" content="Corrupt Parts: Startup Fail-Stop, Wedge-Proof Background Work and Online Eviction Status: proposed for 0.12.0. This document is PR 1 of the work; the implementation roadmap is in section 11.
@@ -2347,7 +2347,7 @@ This design defines how a BanyanDB data node behaves when a stored part is damag
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 754b34e</div>
+                  <div class="commit-id">Commit Id: e3dc1b8</div>
                 
 
 
@@ -2509,13 +2509,28 @@ available is consistent with inode exhaustion (an inference, not directly observ
 <ul>
 <li><strong>A whole-part size sum is not enough.</strong> For four of the core parts, the sum of the counted file
 sizes differed from <code>metadata.json</code>&rsquo;s <code>compressedSizeBytes</code> by exactly the missing bytes. For
-<code>0x249</code> it matched: the writer had accounted 0 bytes for the empty file. Only a per-file check
-against the extents in the block metadata finds it.</li>
+<code>0x249</code> it matched, because the bytes of the empty <code>shared.tm</code> had been written into another file
+of the same part (see below). Only a per-file check against the extents in the block metadata
+finds it.</li>
 <li><strong>Empty files are normal in healthy sidx parts.</strong> An empty <code>.tf</code> or <code>keys.bin</code> is legal when
 nothing references it. &ldquo;Empty&rdquo; is not evidence; &ldquo;shorter than a referenced extent&rdquo; is.</li>
 </ul>
-<p>Why the files were empty is not established. The write path fsyncs. The leads are in
-<a href="#10-unverified-items">section 10</a>.</p>
+<p><strong>Probable cause.</strong> The data node&rsquo;s receive writers wrote whole files into the wrong place. In
+<code>0x249</code>, <code>timestamp_millis.t</code> is 307 bytes where its metadata expects 253, and its last 54 bytes
+are a complete, valid copy of <code>shared.tm</code>. In the other parts every other file has exactly its
+expected size, so the missing bytes were lost rather than misplaced inside the part. Files arrive
+whole and in that order only on the sync receiver, which receives every <code>.t</code> file and then every
+<code>.tm</code> file; the writers on the liaison interleave them per block.</p>
+<p>The leading explanation is a pooled buffered file writer that has two owners. <code>seqWriter.Close</code>
+returns its <code>bufio.Writer</code> to a shared pool and never clears the reference
+(<code>pkg/fs/local_file_system.go:882-886 @ 3ac4d0444</code>), so a second <code>Close</code> returns the same buffer
+again. Afterwards two writers share it: bytes meant for one file are flushed into the other, or a
+reset discards them, and the victim file stays empty, is fsynced and reports no error. Scratch
+tests reproduce both outcomes deterministically with the real receive writers. What is not
+established is the code path that closed a writer twice at that moment: every writer holder
+audited is guarded, and the node&rsquo;s logs for the window are gone. The defect itself is still on
+<code>main</code>. The design therefore makes <code>Close</code> idempotent and verifies per-file byte counts on the
+receiver (PRs 2 and 3), and treats the trigger as unverified (<a href="#10-unverified-items">section 10</a>).</p>
 <h2 id="3-goals-and-non-goals">3. Goals and non-goals</h2>
 <p>Goals:</p>
 <ul>
@@ -2529,7 +2544,8 @@ removed byte is preserved until segment retention removes it.</li>
 </ul>
 <p>Non-goals:</p>
 <ul>
-<li>Finding the root cause of the empty files (leads only, section 10).</li>
+<li>Finding the code path that triggered the double ownership of a pooled writer (section 10). The
+design removes the defect it exposed and detects its effect either way.</li>
 <li>Repairing data in place. Salvage of the readable rows and peer repair from replicas are later
 work, outside the safety release.</li>
 <li>Rebuilding the native inverted index from parts (follow-up F1).</li>
@@ -2854,9 +2870,11 @@ should exit through a returned error.</li>
 <li>Helm chart probe settings (the chart is in a separate repository).</li>
 <li>The I/O evidence gap (5 min) and the recovery-probe schedule against real transient storage
 behaviour, and the portability of the page-cache bypass for the control read.</li>
-<li>Why the incident files were empty. Leads: the liaison write and flush path and memory-part
-buffer reuse (for the part whose writer accounted 0 bytes), and chunked-sync receive (for the
-parts whose bytes were accounted and later lost).</li>
+<li>What closed a pooled file writer twice (or wrote after <code>Close</code>) on the data node at the time of
+the incident. A double <code>Close</code> explains every observation; the trigger is not found. A scan of
+the node&rsquo;s other files modified in the window, or its logs at any level (<code>panicdiag</code>,
+<code>grpc.queue-sub</code>, &ldquo;cannot close file&rdquo;, &ldquo;Sync File error&rdquo;), would settle it, and neither is
+available.</li>
 <li>Whether a native index rebuild path exists (F1).</li>
 <li>The writer-bound constants for sidx, stream and measure metadata blocks used by bounded
 decompression; trace is 128 KiB (<code>banyand/trace/trace.go:46 @ 3ac4d0444</code>).</li>
@@ -2884,14 +2902,14 @@ safety release is cut only when every gate below has merged.</p>
       </tr>
       <tr>
           <td>2</td>
-          <td><code>pkg/fs</code> typed <code>IOError{Op, Path, Offset, Length, Errno}</code> panics; error-returning <code>RemoveAll</code>, <code>Close</code>, <code>GetFreeInodes</code>; <code>panicdiag.ReportRecovered</code>; typed startup errors mapped to exit codes 3 and 4; termination-message writer</td>
-          <td><code>errors.As</code> keeps offset and length; the supervisor survives <code>ReportRecovered</code>; exit codes mapped</td>
+          <td><code>pkg/fs</code> <code>Close</code> made idempotent on <code>seqWriter</code> and <code>seqReader</code>, so a buffer is returned to the pool once; typed <code>IOError{Op, Path, Offset, Length, Errno}</code> panics; error-returning <code>RemoveAll</code>, <code>Close</code>, <code>GetFreeInodes</code>; <code>panicdiag.ReportRecovered</code>; typed startup errors mapped to exit codes 3 and 4; termination-message writer</td>
+          <td>a second <code>Close</code> leaves the pooled buffer with one owner; <code>errors.As</code> keeps offset and length; the supervisor survives <code>ReportRecovered</code>; exit codes mapped</td>
           <td>—</td>
       </tr>
       <tr>
           <td>3</td>
-          <td>EOF becomes a typed <code>ShortReadError</code> in the four sequential readers</td>
-          <td>A truncated input never yields a successful merge</td>
+          <td>EOF becomes a typed <code>ShortReadError</code> in the four sequential readers; the sync receiver checks the bytes it wrote for each file against the size the sender declares, and refuses to seal a part on a mismatch</td>
+          <td>A truncated input never yields a successful merge; a part whose file is short or oversize is not introduced</td>
           <td>2</td>
       </tr>
       <tr>
@@ -15004,6 +15022,16 @@ and 18.</p>
 
 
 
+
+
+
+
+
+
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15040,6 +15068,16 @@ and 18.</p>
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             
