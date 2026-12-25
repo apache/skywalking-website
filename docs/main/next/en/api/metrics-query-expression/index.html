@@ -37,7 +37,7 @@ Common Value Metrics Expression:">
 Expression = &lt;Operation&gt; Expression1 &lt;Operation&gt; Expression2 &lt;Operation&gt; Expression3 ... The following document lists the operations supported by MQE.
 Metrics Expression Metrics Expression will return a collection of time-series values.
 Common Value Metrics Expression:">
-  <meta itemprop="wordCount" content="2957">
+  <meta itemprop="wordCount" content="3303">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Metrics Query Expression(MQE) Syntax">
   <meta name="twitter:description" content="Metrics Query Expression(MQE) Syntax MQE is a string that consists of one or more expressions. Each expression could be a combination of one or more operations. The expression allows users to do simple query-stage calculation through V3 APIs.
@@ -4318,7 +4318,7 @@ Common Value Metrics Expression:">
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 3abae94</div>
+                  <div class="commit-id">Commit Id: ed826c8</div>
                 
 
 
@@ -4472,7 +4472,9 @@ If we want to transform the service_sla metric value to percent, we can use the 
 <p>The following table lists if the different result types of the input expressions could do this operation and the result type after the operation.
 The expression could be on the left or right side of the operator.
 <strong>Note</strong>: If the expressions result on both sides of the operator are <code>with labels</code>, they should have the same labels for calculation.
-If the labels match, will reserve left expression result labels and the calculated value. Otherwise, will return empty value.</p>
+If the labels match, will reserve left expression result labels and the calculated value. Otherwise, will return empty value.
+This is the same for a <code>SINGLE_VALUE</code> with labels: <code>service_percentile - avg(service_percentile)</code> takes the average of <code>p=50</code> from the values of <code>p=50</code>, and the average of <code>p=99</code> from the values of <code>p=99</code>.
+If only one side is <code>with labels</code>, each of its labels is calculated with the other side, and the result has these labels.</p>
 <table>
   <thead>
       <tr>
@@ -4521,6 +4523,9 @@ If the labels match, will reserve left expression result labels and the calculat
       </tr>
   </tbody>
 </table>
+<p>If one side has no data, the result has no value (<code>null</code>) there. This applies to a time bucket, to a label that only one side has, and to a single value such as the <code>avg</code> of a metric without data.
+A division or modulo by zero has no value (<code>null</code>) either.</p>
+<p>A <code>SORTED_LIST/RECORD_LIST</code> only has one entry, so it can&rsquo;t be calculated with a <code>SINGLE_VALUE</code> which has more than one label, such as <code>top_n(service_resp_time, 10, des) - avg(service_percentile)</code>. Select one label, such as <code>avg(service_percentile{p='99'})</code>.</p>
 <h2 id="compare-operation">Compare Operation</h2>
 <p>Compare Operation takes two expressions and compares their results.
 The following table lists the compare operations supported by MQE.</p>
@@ -4631,7 +4636,17 @@ The following table lists the bool operations supported by MQE.</p>
 <p>For example:
 If we want to query the <code>service_resp_time</code> metric value greater than 3000 and <code>service_cpm</code> less than 1000, we can use the following expression:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>service_resp_time &gt; 3000 &amp;&amp; service_cpm &lt; 1000
-</span></span></code></pre></div><h2 id="aggregation-operation">Aggregation Operation</h2>
+</span></span></code></pre></div><p><code>&amp;&amp;</code> is evaluated before <code>||</code>, as in Java and C: <code>A || B &amp;&amp; C</code> is <code>A || (B &amp;&amp; C)</code>. Use parentheses for another order, such as <code>(A || B) &amp;&amp; C</code>.</p>
+<p>If one side has no data, it is not a match:</p>
+<ul>
+<li><code>&amp;&amp;</code> needs both sides, so the result has no value (<code>null</code>).</li>
+<li><code>||</code> takes the result of the side which has data. A label that only one side has is kept.</li>
+<li>If neither side has data, the result has no value.</li>
+<li>The exception is a time series with labels but no entry, because its metric has no data or the selected label doesn&rsquo;t exist: together with a single value, the result is empty.</li>
+</ul>
+<p>For example, <code>sum(requests) &gt; 100 &amp;&amp; sum(errors) &gt; 10</code> is evaluated for each label. If <code>requests</code> has the labels <code>group=a</code> and <code>group=b</code>, and <code>errors</code> only has <code>group=b</code>, then <code>group=a</code> is not a match, however many requests it has.
+With <code>||</code> instead, <code>group=a</code> is a match if it has more than 100 requests.</p>
+<h2 id="aggregation-operation">Aggregation Operation</h2>
 <p>Aggregation Operation takes an expression and performs aggregate calculations on its results.</p>
 <p>Expression:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>&lt;Aggregation-Operator&gt;(Expression)
@@ -4709,7 +4724,7 @@ If we want to query the average value of the <code>service_cpm</code> metric, we
       </tr>
       <tr>
           <td>floor</td>
-          <td>returns the largest integer value that is greater or equal to the result</td>
+          <td>returns the largest integer value that is less than or equal to the result</td>
           <td></td>
           <td>follow the input expression</td>
       </tr>
@@ -4778,26 +4793,26 @@ under specific service:</li>
 <p>According to the type of the metric, the <code>ExpressionResultType</code> of the expression will be <code>SORTED_LIST</code> or <code>RECORD_LIST</code>.</p>
 <h3 id="multiple-topns-merging">Multiple TopNs Merging</h3>
 <p>As the difference between agent and ebpf, some metrics would be separated, e.g. service cpm and k8s service cpm.
-If you want to merge the topN results of these metrics, you can use the <code>ton_n_of</code> operation to merge the results.</p>
+If you want to merge the topN results of these metrics, you can use the <code>top_n_of</code> operation to merge the results.</p>
 <p>expression:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>ton_n_of(&lt;top_n&gt;, &lt;top_n&gt;, ...,&lt;top_number&gt;, &lt;order&gt;)
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>top_n_of(&lt;top_n&gt;, &lt;top_n&gt;, ...,&lt;top_number&gt;, &lt;order&gt;)
 </span></span></code></pre></div><ul>
-<li><code>&lt;top_n&gt;</code> is the <a href="#topn-query">topN</a> expression. The result type of those tonN expression should be same, can be <code>SORTED_LIST</code> or <code>RECORD_LIST</code>, <code>but can not be mixed</code>.</li>
+<li><code>&lt;top_n&gt;</code> is the <a href="#topn-query">topN</a> expression. The result type of those topN expressions should be the same, can be <code>SORTED_LIST</code> or <code>RECORD_LIST</code>, <code>but can not be mixed</code>.</li>
 <li><code>&lt;top_number&gt;</code> is the number of the merged top results, should be a positive integer.</li>
 <li><code>&lt;order&gt;</code> is the order of the merged top results. The value of <code>&lt;order&gt;</code> can be <code>asc</code> or <code>des</code>.</li>
 </ul>
 <p>for example:
 If we want to get the top 10 services with the highest <code>service_cpm</code> and <code>k8s_service_cpm</code>, we can use the following expression:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>ton_n_of(top_n(service_cpm, 10, des), top_n(k8s_service_cpm, 10, des), 10, des)
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>top_n_of(top_n(service_cpm, 10, des), top_n(k8s_service_cpm, 10, des), 10, des)
 </span></span></code></pre></div><h2 id="relabel-operation">Relabel Operation</h2>
 <p>Relabel Operation takes an expression and replaces the label with new label on its results.
 Since v10.0.0, SkyWalking supports relabel multiple labels.</p>
 <p>Expression:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>relabel(Expression, &lt;target_label_name&gt;=&#39;&lt;origin_label_value_1&gt;,...&#39;, &lt;new_label_name&gt;=&#39;&lt;new_label_value_1&gt;,...&#39;)
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>relabels(Expression, &lt;target_label_name&gt;=&#39;&lt;origin_label_value_1&gt;,...&#39;, &lt;new_label_name&gt;=&#39;&lt;new_label_value_1&gt;,...&#39;)
 </span></span></code></pre></div><p>The order of the new label values should be the same as the order of the label values in the input expression result.</p>
 <p>For example:
 If we want to query the <code>service_percentile</code> metric with the label values <code>50,75,90,95,99</code>, and rename the label name to <code>percentile</code> and the label values to <code>P50,P75,P90,P95,P99</code>, we can use the following expression:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>relabel(service_percentile{p=&#39;50,75,90,95,99&#39;}, p=&#39;50,75,90,95,99&#39;, percentile=&#39;P50,P75,P90,P95,P99&#39;)
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>relabels(service_percentile{p=&#39;50,75,90,95,99&#39;}, p=&#39;50,75,90,95,99&#39;, percentile=&#39;P50,P75,P90,P95,P99&#39;)
 </span></span></code></pre></div><h3 id="result-type-6">Result Type</h3>
 <p>Follow the input expression.</p>
 <h2 id="aggregatelabels-operation">AggregateLabels Operation</h2>
@@ -4872,7 +4887,7 @@ However, if the metrics list contains meter with values, it would return <code>1
 <p>Trend Operation takes an expression and performs a trend calculation on its results.</p>
 <p>Expression:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>&lt;Trend-Operator&gt;(Metrics Expression, time_range)
-</span></span></code></pre></div><p><code>time_range</code> is the positive int of the calculated range. The unit will automatically align with to the query <a href="https://github.com/apache/skywalking/tree/3abae9489c65abd7a5127ccef38dfe9a70ff486d/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/query/enumeration/Step.java">Step</a>,
+</span></span></code></pre></div><p><code>time_range</code> is the positive int of the calculated range. The unit will automatically align with to the query <a href="https://github.com/apache/skywalking/tree/ed826c81272cd1188da9f8cff055499b62af4aed/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/query/enumeration/Step.java">Step</a>,
 for example, if the query Step is <code>MINUTE</code>, the unit of <code>time_range</code> is <code>minute</code>.</p>
 <table>
   <thead>
@@ -4913,13 +4928,15 @@ we can use the following expression:</p>
 <h3 id="sortvalues-operation">SortValues Operation</h3>
 <p>SortValues Operation takes an expression used to sort and pick the top N label value groups, which according to
 the values of a given ExpressionResult and based on the specified order, limit and aggregation type.
-If the input expression is not a labeled result, it will retrurn the original expression result.
+If the input expression is not a labeled result, it will return the original expression result.
+A label value group without data is always the last one, whatever the order is.
+If the input expression is a <code>SINGLE_VALUE</code>, its values are sorted as they are, whatever the aggregation type is.
 Expression:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>sort_values(Expression, &lt;limit&gt;, &lt;order&gt;, &lt;aggregation_type&gt;)
 </span></span></code></pre></div><ul>
 <li><code>limit</code> is the number of the sort results, should be a positive integer.</li>
 <li><code>order</code> is the order of the sort results. The value of <code>order</code> can be <code>asc</code> or <code>des</code>.</li>
-<li><code>aggregation_type</code> is the type of the aggregation operation. The type can be <code>avg</code>, <code>sum</code>, <code>max</code>, <code>min</code>.</li>
+<li><code>aggregation_type</code> is the type of the aggregation operation. The type can be <code>avg</code>, <code>sum</code>, <code>max</code>, <code>min</code>, <code>count</code>, <code>latest</code>.</li>
 </ul>
 <p>For example, the following metrics in time series T1 and T2:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>T1:
@@ -4932,7 +4949,7 @@ Expression:</p>
 </span></span><span style="display:flex;"><span>http_requests_total{service=&#34;web&#34;}   180
 </span></span><span style="display:flex;"><span>http_requests_total{service=&#34;auth&#34;}  10
 </span></span></code></pre></div><p>We can use SortValuesOp to pick the top 2 services with the most avg requests in descending order:</p>
-<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>sort_values(http_requests_total, 2, desc, avg)
+<div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>sort_values(http_requests_total, 2, des, avg)
 </span></span></code></pre></div><p>The result will be:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>T1:
 </span></span><span style="display:flex;"><span>http_requests_total{service=&#34;web&#34;}   120
@@ -17185,6 +17202,16 @@ As a result, for CPM(calls per minute), when the query step is <code>MINUTE</cod
 
 
 
+
+
+
+
+
+
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -17221,6 +17248,16 @@ As a result, for CPM(calls per minute), when the query step is <code>MINUTE</cod
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             
