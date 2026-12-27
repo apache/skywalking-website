@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="8976">
+  <meta itemprop="wordCount" content="9464">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2344,7 +2344,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 8d2f47a</div>
+                  <div class="commit-id">Commit Id: 6c49de2</div>
                 
 
 
@@ -2449,6 +2449,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <li><strong>Zero-Staging HTTP Range-GET Query Path</strong>: Data nodes never download multi-gigabyte segment archives. Columnar slices (<code>timestamps.bin</code>, <code>fv.bin</code>) stream on demand via an L1 RAM / L2 NVMe block cache (<code>FileCache</code>).</li>
 <li><strong>Cross-Replica Compactor &amp; Delayed GC</strong>: Out-of-band maintenance worker merges parts across replica namespaces using native merge algorithms, publishing consolidated manifests with a 1-hour delayed deletion queue protecting active readers.</li>
 <li><strong>Encapsulated Dual Upload Strategy &amp; Shared Driver Reuse</strong>: Reuses existing <code>pkg/fs/remote/aws</code> (<code>s3FS</code>) and <code>config.S3Config</code>, adding <code>Endpoint</code> and <code>UsePathStyle</code> for MinIO/Ceph compatibility. Encapsulates the dual upload strategy (single PUT for &lt; 16 MB vs chunked Multipart Upload for ≥ 16 MB) completely inside <code>s3FS.Upload()</code> via AWS SDK v2 <code>manager.Uploader</code>. High-level callers (<code>backup</code> and <code>lifecycle</code>) stay completely decoupled from Multipart Upload state and <code>upload_id</code> tokens, calling <code>fs.Upload(ctx, path, reader)</code> uniformly. Extends <code>remote.FS</code> with targeted optional sub-interfaces (<code>StatFS</code>, <code>RangeReaderFS</code>, <code>IncompleteUploadCleaner</code>), omitting granular <code>MultipartFS</code> from public caller interfaces.</li>
+<li><strong>Native Cruise Self-Logging</strong>: Each S3 subsystem emits low-volume operational summaries (<code>Info</code>) and actionable state alerts (<code>Warn</code>/<code>Error</code>) through <code>pkg/logger</code> under a dedicated child module. Existing native self-logging (<code>banyand/observability/logging</code>) stores these lines in the <code>_monitoring_log</code> stream group with no schema changes and no new CLI flags.</li>
 </ol>
 <h3 id="unified-storage-hierarchy--side-residence-mapping">Unified Storage Hierarchy &amp; Side Residence Mapping</h3>
 <pre tabindex="0"><code>├── Local Active Storage (RAM &amp; NVMe) ─────────────────────────────────┐
@@ -3297,6 +3298,77 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
 <h3 id="4-conclusion-4">4. Conclusion</h3>
 <p>Subsystem 7 eliminates external metadata dependencies during catastrophic failures. By persisting self-describing immutable schema snapshots alongside segment data in S3 and providing a single-command restore flow via <code>bydbctl</code>, BanyanDB guarantees zero data or metadata loss <strong>for all offloaded lifecycle stages</strong> after total hardware destruction (active hot-tier data remaining on local nodes continues to be protected by native local replica policies).</p>
 <hr>
+<h2 id="operational-self-logging-cruise-mode">Operational Self-Logging (Cruise Mode)</h2>
+<h3 id="1-native-log-integration--scope">1. Native Log Integration &amp; Scope</h3>
+<p>All seven S3 subsystems emit structured operational logs through <code>pkg/logger</code> under dedicated child modules (for example, <code>lifecycle.cloud-offload</code>). BanyanDB already routes every <code>pkg/logger</code> event into the <code>_monitoring_log</code> stream group when an operator enables <code>--logging-native-enabled</code>. The native log sink serializes custom key-value fields into the <code>data.fields</code> binary tag, so new S3 fields need no schema migration. Standalone, data, liaison, and lifecycle roles already run this native log pipeline. When Subsystem 5 runs as a separate compactor process, it attaches a <code>logging.NewProducer</code> unit that mirrors the lifecycle agent.</p>
+<h3 id="2-cruise-policy--buffer-bounds">2. Cruise Policy &amp; Buffer Bounds</h3>
+<p>Cruise mode is the default <code>Info</code> level for S3 subsystems. Each subsystem emits one summary record per coarse unit of work, such as one offloaded segment or one committed shard compaction. It never emits per-file or per-block lines at <code>Info</code> level. That limit keeps normal traffic inside the 8 MiB and 8,192-event native log buffer and satisfies Principle 4. Warning and error records fire only on state transitions or sustained degradation, never on every request. Each cruise summary carries an <code>op_id</code> correlation field so future detail tools can group related records.</p>
+<h3 id="3-per-subsystem-cruise-log-matrix">3. Per-Subsystem Cruise Log Matrix</h3>
+<table>
+  <thead>
+      <tr>
+          <th style="text-align: left">Subsystem</th>
+          <th style="text-align: left">Logger Module</th>
+          <th style="text-align: left">Level</th>
+          <th style="text-align: left">Event</th>
+          <th style="text-align: left">Structured Fields</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td style="text-align: left"><strong>Sub 1 (Schema, Index &amp; Probe)</strong></td>
+          <td style="text-align: left"><code>cloud.index</code>, <code>cloud.probe</code></td>
+          <td style="text-align: left"><code>Info</code>, <code>Error</code></td>
+          <td style="text-align: left">Index rebuild or sync failure, preflight probe pass or failure</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>provider</code>, <code>target</code>, <code>duration</code>, <code>err</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 2 (Cloud Offload Agent)</strong></td>
+          <td style="text-align: left"><code>lifecycle.cloud-offload</code></td>
+          <td style="text-align: left"><code>Info</code>, <code>Warn</code>, <code>Error</code></td>
+          <td style="text-align: left">Segment offload summary, disk watermark transition, quota/throttle/low-speed/SLA alert</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>catalog</code>, <code>segment</code>, <code>shards</code>, <code>parts_in</code>, <code>parts_out</code>, <code>files</code>, <code>bytes</code>, <code>duration</code>, <code>pruned</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 3 (Crash Recovery &amp; Orphan Cleanup)</strong></td>
+          <td style="text-align: left"><code>lifecycle.cloud-recovery</code></td>
+          <td style="text-align: left"><code>Info</code>, <code>Warn</code>, <code>Error</code></td>
+          <td style="text-align: left">Interrupted session recovery result, scheduled Multipart Upload cleanup summary</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>segment</code>, <code>mode</code>, <code>aborted</code>, <code>failed</code>, <code>duration</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 4 (Query Engine &amp; Cache)</strong></td>
+          <td style="text-align: left"><code>storage.cloud-query</code></td>
+          <td style="text-align: left"><code>Warn</code>, <code>Error</code></td>
+          <td style="text-align: left">Corrupt cache block eviction and self-heal, sustained cache eviction pressure</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>segment</code>, <code>part_id</code>, <code>cache_tier</code>, <code>err</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 5 (Cross-Replica Compactor)</strong></td>
+          <td style="text-align: left"><code>compactor.cloud</code></td>
+          <td style="text-align: left"><code>Info</code>, <code>Warn</code>, <code>Error</code></td>
+          <td style="text-align: left">Shard compaction commit summary, delayed garbage collection batch retirement</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>segment</code>, <code>shard_id</code>, <code>parts_in</code>, <code>parts_out</code>, <code>bytes</code>, <code>retired</code>, <code>duration</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 6 (Remote Storage Driver)</strong></td>
+          <td style="text-align: left"><code>remote.s3</code></td>
+          <td style="text-align: left"><code>Warn</code>, <code>Error</code></td>
+          <td style="text-align: left">Non-retryable quota or <code>507</code> rejection, rate-limit alert (silent on normal requests)</td>
+          <td style="text-align: left"><code>target</code>, <code>operation</code>, <code>status_code</code>, <code>err</code></td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Sub 7 (Schema Mirror &amp; Disaster Recovery)</strong></td>
+          <td style="text-align: left"><code>cloud.schema-mirror</code>, <code>bydbctl.restore</code></td>
+          <td style="text-align: left"><code>Info</code>, <code>Error</code></td>
+          <td style="text-align: left">Schema revision mirror commit, Disaster Recovery catalog restore summary</td>
+          <td style="text-align: left"><code>op_id</code>, <code>group</code>, <code>revision</code>, <code>resources</code>, <code>duration</code>, <code>err</code></td>
+      </tr>
+  </tbody>
+</table>
+<h3 id="4-operator-control">4. Operator Control</h3>
+<p>Operators adjust console and <code>_monitoring_log</code> levels per module through the existing <code>--logging-modules</code> / <code>--logging-levels</code> and <code>--logging-native-modules</code> / <code>--logging-native-levels</code> flags. S3 subsystems add zero new logging flags.</p>
+<hr>
 <h2 id="existing-core-behavior-vs-new-s3-work-matrix">Existing Core Behavior vs. New S3 Work Matrix</h2>
 <table>
   <thead>
@@ -3346,6 +3418,11 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
           <td style="text-align: left"><strong>Disaster Recovery (<code>banyand/metadata</code>, <code>bydbctl</code>)</strong></td>
           <td style="text-align: left">Manual cluster re-creation, node-local metadata.</td>
           <td style="text-align: left">Automated remote schema mirroring (<code>schemas/rev-&lt;rev&gt;.json</code> + CAS <code>latest.json</code>), <code>bydbctl restore from-remote</code> zero-state bootstrap from S3.</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Self-Logging (<code>banyand/observability/logging</code>, <code>pkg/logger</code>)</strong></td>
+          <td style="text-align: left">Native log sink into <code>_monitoring_log</code>, per-module level flags, <code>lifecycle</code> native log producer.</td>
+          <td style="text-align: left">Dedicated S3 child modules, cruise <code>Info</code> summaries with <code>op_id</code>, <code>logging.NewProducer</code> for standalone Subsystem 5 compactor.</td>
       </tr>
   </tbody>
 </table>
@@ -3512,6 +3589,14 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
             <li><a href="#2-how-the-design-actually-works-5">2. How the Design Actually Works</a></li>
             <li><a href="#3-theoretical-failures--edge-cases-4">3. Theoretical Failures &amp; Edge Cases</a></li>
             <li><a href="#4-conclusion-4">4. Conclusion</a></li>
+          </ul>
+        </li>
+        <li><a href="#operational-self-logging-cruise-mode">Operational Self-Logging (Cruise Mode)</a>
+          <ul>
+            <li><a href="#1-native-log-integration--scope">1. Native Log Integration &amp; Scope</a></li>
+            <li><a href="#2-cruise-policy--buffer-bounds">2. Cruise Policy &amp; Buffer Bounds</a></li>
+            <li><a href="#3-per-subsystem-cruise-log-matrix">3. Per-Subsystem Cruise Log Matrix</a></li>
+            <li><a href="#4-operator-control">4. Operator Control</a></li>
           </ul>
         </li>
         <li><a href="#existing-core-behavior-vs-new-s3-work-matrix">Existing Core Behavior vs. New S3 Work Matrix</a></li>
