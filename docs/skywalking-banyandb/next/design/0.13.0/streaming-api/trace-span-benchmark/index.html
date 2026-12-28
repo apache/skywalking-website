@@ -24,19 +24,19 @@
 <title>Agent conversation correctness and benchmark plan for span streaming | Apache SkyWalking</title><meta property="og:url" content="https://skywalking.apache.org/docs/skywalking-banyandb/next/design/0.13.0/streaming-api/trace-span-benchmark/">
   <meta property="og:site_name" content="Apache SkyWalking">
   <meta property="og:title" content="Agent conversation correctness and benchmark plan for span streaming">
-  <meta property="og:description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
+  <meta property="og:description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design and the common transport contract in shared fragmentation. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
 The scope is BanyanDB, including its repository-owned clients. The motivating SkyWalking issue #14395 reports a 50 MiB OAP receive limit. Exercise an explicitly configured 50 MiB receive limit in the BanyanDB benchmark client and record it; this is not a verified universal OAP default. OAP implementation and external client changes are outside scope.">
   <meta property="og:locale" content="en">
   <meta property="og:type" content="article">
     <meta property="article:section" content="docs">
 
   <meta itemprop="name" content="Agent conversation correctness and benchmark plan for span streaming">
-  <meta itemprop="description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
+  <meta itemprop="description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design and the common transport contract in shared fragmentation. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
 The scope is BanyanDB, including its repository-owned clients. The motivating SkyWalking issue #14395 reports a 50 MiB OAP receive limit. Exercise an explicitly configured 50 MiB receive limit in the BanyanDB benchmark client and record it; this is not a verified universal OAP default. OAP implementation and external client changes are outside scope.">
-  <meta itemprop="wordCount" content="7451">
+  <meta itemprop="wordCount" content="8244">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Agent conversation correctness and benchmark plan for span streaming">
-  <meta name="twitter:description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
+  <meta name="twitter:description" content="Agent conversation correctness and benchmark plan for span streaming Status: test and benchmark design, not implemented or measured. This validates the span streaming design and the common transport contract in shared fragmentation. No example budgets, sizes or thresholds below are measured results or claims about production traffic.
 The scope is BanyanDB, including its repository-owned clients. The motivating SkyWalking issue #14395 reports a 50 MiB OAP receive limit. Exercise an explicitly configured 50 MiB receive limit in the BanyanDB benchmark client and record it; this is not a verified universal OAP default. OAP implementation and external client changes are outside scope.">
 
 
@@ -2347,7 +2347,7 @@ The scope is BanyanDB, including its repository-owned clients. The motivating Sk
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 6c49de2</div>
+                  <div class="commit-id">Commit Id: 9734c8e</div>
                 
 
 
@@ -2405,7 +2405,8 @@ The scope is BanyanDB, including its repository-owned clients. The motivating Sk
 <div class="td-content">
 	<h1 id="agent-conversation-correctness-and-benchmark-plan-for-span-streaming">Agent conversation correctness and benchmark plan for span streaming</h1>
 <p>Status: test and benchmark design, not implemented or measured. This validates the
-<a href="../trace-span-streaming">span streaming design</a>. No example budgets, sizes or
+<a href="../trace-span-streaming">span streaming design</a> and the common transport contract
+in <a href="../shared-fragmentation">shared fragmentation</a>. No example budgets, sizes or
 thresholds below are measured results or claims about production traffic.</p>
 <p>The scope is BanyanDB, including its repository-owned clients. The motivating
 <a href="https://github.com/apache/skywalking/issues/14395">SkyWalking issue #14395</a>
@@ -2437,8 +2438,10 @@ bounded metadata/match pass where needed. Do not buffer preceding prompt payload
 or emit an unqualified trace. Completion follows the query&rsquo;s existing retrieval,
 retention and segment-completion rules; it does not include future writes.</p>
 <p>Several admitted traces can progress concurrently, and their batches may
-interleave. Every trace-data/completion event carries trace identity and the
-stable <code>result_position</code> assigned by logical query order. Wire arrival order does
+interleave. Every logical trace-data/completion record carries trace identity and
+the stable <code>result_position</code> assigned by logical query order; fragment envelopes
+carry only their bounded record identity, not repeated variable-length trace IDs.
+Wire arrival order does
 not determine ranking. Assign dense positions only after qualification and a
 pinned existence probe, in logical rank order. Missing candidates before that
 point do not consume OFFSET/LIMIT; after publishing a position, read-view loss
@@ -2455,17 +2458,29 @@ upstream gRPC status, including its charged fragment/completion checker; a stock
 forwarder&rsquo;s clean HTTP EOF is not a success signal. Optional final statistics
 carry completion reason and nodes queried, and do not replace transport success.
 The header advertises the new <code>TRACE_SPANS</code> result semantics (next unused enum
-value 4, rechecked when implementing). For trace data, <code>max_chunk_bytes</code> is a hard
-fully encoded frame ceiling. Header/progress/TraceComplete/FinalStats use a
-separately bounded, admitted control-message cap. <code>trace=true</code> is initially
+value 4, rechecked when implementing). For trace, stream and measure,
+<code>max_chunk_bytes</code> is a hard fully encoded frame ceiling. The shared
+<code>--streaming-max-frame-bytes</code> flag defaults to 2 MiB and caps every encoded native
+and public frame, including control messages. The shared
+<code>--streaming-http-max-event-bytes</code> flag defaults to 2 MiB and caps the complete
+HTTP JSON event after base64 and envelope encoding. These are maximums; available
+memory credit can reduce the emitted size. For trace queries, <code>trace=true</code> is initially
 unsupported and must fail <code>UNIMPLEMENTED</code> before header emission or scans.</p>
-<p>Large span payloads can use fragments with <code>trace_id</code>, <code>span_id</code>, <code>byte_offset</code>,
-<code>total_bytes</code> and <code>is_last</code>. Tags occur on the first fragment. Offsets are contiguous
-within each logical span; fragments reconstruct exactly one span, not several
-same-ID spans. Batches from other traces can be scheduled between bounded-size
-fragments. An already-sending gRPC message cannot be bypassed. Fragmentation bounds
-wire and queue units; it does not prove that storage decode units or a client&rsquo;s
-chosen whole-span reconstruction fit the same small bound.</p>
+<p>Large records use the common <code>RecordFragment</code> envelope: bounded numeric
+<code>record_id</code>, <code>record_kind</code>, <code>byte_offset</code>, <code>data</code>, <code>is_last</code>, and final <code>total_bytes</code>
+(optional before the last fragment). Each record encodes one complete typed span,
+including its IDs, projected tags and payload; the same mechanism carries a stream
+<code>Element</code>, measure <code>DataPoint</code>, or oversized schema/control record. Variable-length
+IDs and tags belong inside that record, not repeated in the fragment envelope.
+Encoding and parsing proceed incrementally; whole-record marshaling followed by
+slicing is not sufficient. Small events remain direct. Offsets are contiguous
+within a record, and that record counts once after its final valid fragment.
+Trace query pagination/row counts still count logical traces, not span records.
+Batches from other traces can be scheduled between bounded-size fragments.
+Trace completion semantics are unchanged. An already-sending gRPC message cannot
+be bypassed. Fragmentation bounds wire and queue units; it does not prove that
+storage decode units or a client&rsquo;s chosen whole-record reconstruction fit the same
+small bound.</p>
 <h2 id="questions-the-tests-must-answer">Questions the tests must answer</h2>
 <ol>
 <li>Does retrieval start from a bounded prefix of index results before phase one
@@ -2644,6 +2659,12 @@ design does not include an external sorting or spill implementation.</p>
           <td>Only span 900 matches; no match; early match; repeated matching spans; residual-filter variant</td>
           <td>Two-phase all-span semantics and qualification before output.</td>
       </tr>
+      <tr>
+          <td>A13</td>
+          <td>Oversized typed records across trace, stream and measure</td>
+          <td>Large projected tag values, supported typed arrays/values, variable-length IDs and projected schema; small payload with huge tags and huge payload with small tags</td>
+          <td>Common fragmentation and hard caps cover the complete logical record and control/schema metadata, with no payload-only exception.</td>
+      </tr>
   </tbody>
 </table>
 <p>Run representative A1, paired/large A2, A6, A8, A12 and pipeline barriers through
@@ -2770,8 +2791,8 @@ shared byte and prevent B&rsquo;s ready frame from being scheduled.</p>
       </tr>
       <tr>
           <td>T12: malformed protocol</td>
-          <td>Inject gaps/overlaps/reordered offsets, inconsistent total length, wrong identity, repeated first tags, early or missing is_last, data after completion, duplicate completion, and source completion during an unfinished span.</td>
-          <td>Decoder/assembler rejects each malformed sequence deterministically; it does not mark the span or trace complete or allocate unchecked total_bytes. Query fails and all owners release. Valid interleaving of A and B fragments remains accepted.</td>
+          <td>Inject gaps/overlaps/reordered offsets, inconsistent final total_bytes, unknown or changed record_kind, illegal record_id reuse, invalid typed record contents, early or missing is_last, data after completion, duplicate completion, and source completion during an unfinished span.</td>
+          <td>Incremental decoder rejects each malformed sequence deterministically; it does not mark a record or trace complete or allocate unchecked total_bytes. Query fails and all owners release. Valid interleaving of A and B records remains accepted.</td>
       </tr>
       <tr>
           <td>T13: trace done, query fails</td>
@@ -2815,8 +2836,8 @@ shared byte and prevent B&rsquo;s ready frame from being scheduled.</p>
       </tr>
       <tr>
           <td>T21: header and effective ceilings</td>
-          <td>Inspect <code>TRACE_SPANS</code> semantics and boundary-sized trace frames; independently lower native sender/receiver caps, public send/receive caps and available credit.</td>
-          <td>Every data frame respects its effective fully encoded ceiling; native framing can differ from public framing, with safe refragmentation and exact offsets. There is no oversized-row escape. Validate optional FinalStats completion reason/nodes_queried and separately omit the event; its absence does not invalidate otherwise successful transport completion. Control events use their separately admitted cap, including when data Q is too small for a header. Do not alter other models&rsquo; chunk-target contract.</td>
+          <td>Inspect TRACE_SPANS semantics and boundary-sized trace, stream and measure records; independently lower the shared frame flag, request max_chunk_bytes, native sender/receiver caps, public send/receive caps and available credit.</td>
+          <td>Every data/control/schema frame respects its effective fully encoded ceiling; native framing can differ from public framing, with incremental refragmentation and exact offsets. No oversized-row or oversized-tag escape exists. Validate optional FinalStats completion reason/nodes_queried and separately omit it; its absence does not invalidate otherwise successful transport completion. A cap too small for the fixed fragment/control envelope fails explicitly. All three models obey the same hard-cap contract.</td>
       </tr>
       <tr>
           <td>T22: real HTTP terminal status</td>
@@ -2848,6 +2869,26 @@ shared byte and prevent B&rsquo;s ready frame from being scheduled.</p>
           <td>Exhaust or close the candidate Scan while per-trace retrieval is running, pause payload consumption beyond the view&rsquo;s renewal interval, then separately cancel or terminate the coordinator.</td>
           <td>Closing selection does not free an active retrieval&rsquo;s view. Bounded control renewal keeps a live query&rsquo;s view valid despite data backpressure, without extending the caller deadline. Explicit release is idempotent; cancellation releases all references; coordinator loss expires handles within the declared lease. A stale handle fails rather than reopening changed data. Exercise native retrieval and standalone ownership equivalents.</td>
       </tr>
+      <tr>
+          <td>T28: oversized tags and typed records</td>
+          <td>Across trace, stream and measure, exceed one frame with a supported tag value, ID, array/value or projected schema; split inside length prefixes, multi-byte UTF-8 sequences and typed values. Repeat with multiple large fields and small payloads.</td>
+          <td>Incremental encoding/parsing preserves exact typed values, nulls, projection order and identities. IDs/tags need not fit the first fragment. No full-record marshal or reassembly allocation occurs; a logical row counts once only after the final valid fragment. Independently admissible records complete even when their encoded size exceeds the frame ceiling.</td>
+      </tr>
+      <tr>
+          <td>T29: HTTP and cross-hop limits</td>
+          <td>Exercise all three models through the real gateway with smaller HTTP event caps than native/public frame caps; vary base64 remainder lengths, JSON envelope overhead and numeric offset widths at exact boundaries. Repeat with request caps below server caps and the reverse.</td>
+          <td>Measure each complete JSON event and encoded gRPC/native frame against its own hard cap. Gateway derives a safe upstream chunk ceiling or incrementally refragments without whole-record reassembly. Reconstruction is exact; neither compression nor a payload-only size estimate bypasses a cap. An undersized fixed envelope is rejected, while oversized record metadata fragments normally.</td>
+      </tr>
+      <tr>
+          <td>T30: partial metadata and cleanup</td>
+          <td>Cancel or inject truncation while a large tag, ID, schema/control record or measure typed value is partly parsed, across all three models and HTTP; inject duplicate final fragments and terminal success with an unfinished record.</td>
+          <td>No incomplete row or success is reported. Incremental parser, encoder, native/gateway buffers and leases release; upstream work stops. Errors are bounded even when declared lengths are enormous. No implementation retains the full partial record merely to validate termination.</td>
+      </tr>
+      <tr>
+          <td>T31: gRPC message versus transport frames</td>
+          <td>Use real server-streaming calls for each model with compression disabled, a 1 MiB receive limit, and an 8 MiB logical record. Send it once unsplit and once in application messages at most 256 KiB; hold later fragments behind a barrier. Repeat the framing boundary in a bidirectional harness.</td>
+          <td>The oversized single message fails despite HTTP/2 fragmentation. Bounded application messages deliver exact content, and Recv returns the first fragment before releasing the remainder. Bidirectionality does not bypass message limits. Count complete encoded message bodies including wrappers, excluding the five-byte gRPC prefix. Reserve before encoding; neither custom codecs nor the receive path may rebuild a whole logical record to forward it.</td>
+      </tr>
   </tbody>
 </table>
 <p>For T8 also fill N2&rsquo;s bounded queue while N1 drains beyond the remote-idle
@@ -2865,9 +2906,11 @@ is unspecified: tie fixtures freeze source order for the new implementation and
 accept a valid tied subset against unary, rather than requiring lexical trace-ID
 ties or sorting an unbounded equal-key run. Plans without a bounded incremental
 ordering proof must fail before any payload.
-T12 also rejects wrong completion counts, complete-span plus fragment encoding
-for one identity, missing required projected first-fragment tags, integer overflow and completion
-with an unfinished fragmented span. Check both native and public decoders.</p>
+T12 also rejects wrong completion counts, direct-record plus fragment encoding
+for one logical record, missing required projected fields at record completion,
+integer overflow and completion with an unfinished fragmented span. Check native,
+public and HTTP incremental decoders. Fragment record IDs are framing identities;
+deduplication still uses each model&rsquo;s logical identity.</p>
 <p>Fairness is tested at scheduler opportunities, not as an arbitrary wall-clock
 promise. With two ready traces, a round-robin scheduler should dispatch B on the
 next turn after A&rsquo;s current quantum. Blocking storage calls must not run on the
@@ -2901,17 +2944,19 @@ running node is a separate load perturbation, not a substitute for these barrier
 batches and selection/order state, including exact full IDs for selected,
 examined and negatively qualified traces; retained per-node read handles; active
 trace/source metadata; exact seen-span-ID state per active trace; compressed and
-decoded storage units; retained projected tags held from the first fragment
-through the last; duplicate-fragment skip
-cursors; fragment payloads; encode/decode overlap; queued frames; gateway active
+decoded storage units; incremental typed-record encoder/parser state and any
+retained projected tag or ID owners; duplicate-fragment skip
+cursors; fragment bytes; encode/decode overlap; queued frames; gateway active
 validation and completed-trace records; and measured transport read-ahead.
 The client records completed IDs/positions separately from active assembly state;
 report its query-lifetime state rather than charging it to a server lease. Include
 capacities and pooled live owners, not just slice lengths. No external spill path is assumed by this design.</p>
 <p>The baseline HTTP receiveWholeChunks interceptor allows math.MaxInt32 messages;
-T21/T22 must verify a configured cap on the new trace forwarder and preservation
-of unrelated model behavior. Its budget includes retained view/control metadata
-and validator growth, not only currently queued payload bytes.</p>
+T21/T22/T29 must verify configured native/public and HTTP caps across trace,
+stream and measure forwarders. Their budgets include retained view/control
+metadata, incremental parser state and validator growth, not only currently queued
+payload bytes. Huge declared record/field lengths never authorize an unchecked
+allocation; a transport consumer can validate and drain large fields incrementally.</p>
 <p>A schematic bound is:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-text" data-lang="text"><span style="display:flex;"><span>query memory = selection state + active metadata + exact dedup state
 </span></span><span style="display:flex;"><span>             + simultaneously live decode units + queued/encoding frame bytes
@@ -2934,8 +2979,11 @@ and actual transport message limit. A span larger than one message is deliverabl
 through fragments when ingestion and the decode unit fit their budgets. A stored
 unit that cannot be decoded within the lease requires a predictable non-OK result,
 no OOM and released owners. Fragmentation alone does not fix that storage limit.
-If first-fragment tags exceed a frame limit, fail explicitly; this design does not
-fragment metadata. Never silently exceed the hard limit.</p>
+Tags, IDs, supported typed values and schema/control records larger than a frame
+must fragment as well; their size alone is not a transport rejection reason.
+Fail explicitly if the available ceiling cannot fit the bounded fixed envelope or
+if actual retained state/storage units cannot fit admitted memory. Never silently
+exceed a hard limit or collect a whole record to discover its encoded size.</p>
 <p>The writer&rsquo;s 2 MiB span-byte flush target does not bound every decode unit after
 compaction. Publish maximum compressed/uncompressed units including tags and IDs.
 An indivisible oversized compacted block is a disclosed limitation, not a capacity
@@ -3023,11 +3071,12 @@ to make it pass. Larger fixtures have separately frozen budgets.</p>
 from <code>(trace_id, span_id)</code> to winning payload and projected tags. Validate query
 selection against an independent small reference evaluator and unary results where
 semantically applicable. Never compare only counts. Fragment checks validate byte
-content incrementally against the seeded generator, along with offsets, lengths,
-identity, tag presence and final markers. A compact exact bitset can track seeded
+content incrementally against the seeded generator, along with record kind/ID,
+offsets, final length, logical identity, typed tags and final markers. A compact exact bitset can track seeded
 span ordinals; report its memory separately from production ID maps.</p>
-<p>The primary verifier consumes fragment bytes incrementally and releases them. It
-keeps bounded active-trace metadata and does not assemble all prompts or traces.
+<p>The primary verifier parses typed fragment bytes incrementally and releases them,
+including giant tags/IDs and fields crossing fragment boundaries. It keeps bounded
+active-record/trace metadata and does not assemble all prompts, tags or traces.
 Retain compact completed identity/position records until query termination to
 detect late data or repeated completion, and report this query-lifetime state
 separately from active assembly buffers.
@@ -3060,25 +3109,32 @@ state, then freeze writes and retention during pairs. Include compacted and
 overlapping-parts layouts. Use identical storage compression; disable transport
 compression for primary comparisons and run a named identical-settings compressed
 subset. HTTP JSON/base64 costs need separate measurements, not a gRPC ratio.</p>
-<p>Primary encoded frame target is 2 MiB, with a 256-span batch count cap and a
-separately specified maximum fragment payload after encoding overhead. Sensitivity
-runs use 256 KiB, 2 MiB and 8 MiB frame targets. Legacy chunk count units are whole
+<p>Primary shared frame and HTTP event caps are each 2 MiB, using
+<code>--streaming-max-frame-bytes</code> and <code>--streaming-http-max-event-bytes</code>, with a 256-span
+batch count cap and fragment data sized after all encoding overhead. Sensitivity
+runs use 256 KiB, 2 MiB and 8 MiB caps, explicitly configuring both flags for each
+model and process. Legacy chunk count units are whole
 traces and must be reported as such. T4/T5&rsquo;s 64 KiB test quantum is an intentional
 fairness stress setting. Record admitted active traces and per-trace/source queue
 limits in every run. Main query concurrency is 1; selected A3/A7/A8 runs use 4 and
 16 independent queries, separately from multiple active traces within one query.</p>
 <p>For each case publish the following effective-cap table with actual configured
 limits and measured maximum encoded frame sizes. Let <code>N</code> be the native-frame
-ceiling: the minimum of its configured target, native sender/receiver limits and
+ceiling: the minimum of its configured shared flag, applicable propagated request
+cap, native sender/receiver limits and
 available native queue/encoding credit. Public quantum <code>Q</code> is independently the
-minimum of its target, trace <code>max_chunk_bytes</code>, server send limit and available
+minimum of its configured shared flag, <code>max_chunk_bytes</code> for any of the three
+models, server send limit and available
 public queue/encoding credit. The benchmark additionally configures and checks the
-client receive limit; it is not implicitly negotiated by the server. Account for envelopes and tags before
-choosing payload bytes. No equality between N and Q is assumed: liaison
-refragmentation must respect both. A row cap is an additional limit and cannot
+client receive limit; it is not implicitly negotiated by the server. Account for
+the fragment envelope before choosing record bytes, and measure HTTP JSON/base64
+expansion against its separate cap <code>H</code>. No equality between N, Q and H is assumed:
+liaison/gateway refragmentation must respect each applicable cap. A row cap is an additional limit and cannot
 increase either byte ceiling. Record the actual queue-client receive setting for
 native traffic; the liaison server receive setting for incoming requests does not
-set the response ceiling. Control events have a separate admitted cap.</p>
+set the response ceiling. Control/schema records obey the same frame ceiling and
+fragment when necessary. Memory credit can lower a frame size; no configured
+minimum forces a frame larger than the available credit.</p>
 <table>
   <thead>
       <tr>
@@ -3108,10 +3164,10 @@ set the response ceiling. Control events have a separate admitted cap.</p>
           <td>One frozen N/Q pair per run, including independent native/public mismatches.</td>
       </tr>
       <tr>
-          <td>T21 boundary runs</td>
-          <td>Targets above and below each tested native/public transport or credit limit</td>
+          <td>T21/T29 boundary runs</td>
+          <td>Caps above and below each tested native/public/HTTP transport or credit limit</td>
           <td>Include row cap 1 and 256</td>
-          <td>Exact lower effective ceiling, rejection when even metadata cannot fit, and no oversized frame.</td>
+          <td>Exact lower effective ceiling, fragmented oversized metadata, rejection only when the fixed envelope cannot fit or another admitted resource is exhausted, and no oversized frame/event.</td>
       </tr>
   </tbody>
 </table>
@@ -3191,7 +3247,9 @@ observations in a separately declared experiment before applying one.</p>
 <li><strong>Correctness:</strong> every deterministic T case passes with zero lost/duplicate
 logical spans, incorrect winners, rank changes, malformed accepted sequences
 or leaked owners. gRPC and HTTP completion behavior is verified independently.
-All-span phase-two semantics and interleaving are mandatory, not optional modes.</li>
+All-span phase-two semantics and interleaving are mandatory, not optional modes.
+T21/T28/T29/T30/T31 also pass for stream and measure, preserving their ordering,
+deduplication and pagination semantics while fragmenting complete typed records.</li>
 <li><strong>Pipeline and fairness:</strong> T1 and the real-storage prefix gate pass at both
 lengths with unchanged prefix allowances. T3/T8 allow independently ready B to
 complete while A is blocked; T16 instead requires bounded waiting when every
@@ -3215,7 +3273,9 @@ heap per server and RSS growth &lt;=25% of its allowance (384 MiB at 1.5 GiB), i
 all three capacity repetitions. These ceilings do not enlarge a smaller actual
 lease. Growing exact-ID state and storage metadata remain charged and disclosed.
 For multiple active traces, the budget must include all their simultaneous
-decode/state owners; fixed payload queues cannot grow with total result bytes.</li>
+decode/state owners; fixed record-byte queues cannot grow with total result
+bytes, oversized tag size or schema size. Any separately required logical
+identity state remains fully charged; no whole-record transport buffer is hidden.</li>
 <li><strong>Backpressure and cleanup:</strong> paused-client queues plateau within the frozen
 budget; neither index scanning nor payload retrieval runs ahead unboundedly.
 In controlled cancellation tests, scans stop and live leases/owners release
@@ -15321,6 +15381,8 @@ measured cost of allowing independent traces to make progress.</p>
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15359,6 +15421,8 @@ measured cost of allowing independent traces to make progress.</p>
                     
                 </a>
             </div>
+            
+            
             
             
             
