@@ -45,9 +45,7 @@ repositories and remain available independently of the selected release.
 `data/get-started.yml` owns both Showcase and platform installation, separate
 from `data/projects.yml`. Its `showcase` block contains Showcase metadata,
 `docs`, `skill` (the Showcase skill for AI agents), and `quickstart`; its
-`skywalking` block contains installation commands; its `liveDemo` block holds
-the hosted live demo, shown through `lastDay` (UTC) and dropped by the first
-build after it.
+`skywalking` block contains installation commands.
 See the complete YAML example in README.md. Run `node scripts/project-config.js`
 for local configuration validation without fetching repositories or artifacts.
 
