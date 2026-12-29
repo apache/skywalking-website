@@ -31,15 +31,15 @@
 
   <meta itemprop="name" content="Public streaming query protobuf API">
   <meta itemprop="description" content="Public streaming query protobuf API Shared fragmentation revision (2026-12-25): Shared fragmentation and frame limits defines one RecordFragment contract for trace spans, stream elements and measure data points, including oversized tags, fields, IDs and schema/control metadata. It adds common server flags and makes max_chunk_bytes a hard data-message ceiling for all three models. Public/native/BydbQL/HTTP/CLI consumers must adopt the shared framing layer; the original response oneof sketches below need its fragment event. This is a proposed protocol change, not implemented behavior. Model selection, ordering, deduplication and completion semantics remain as specified for each model.">
-  <meta itemprop="wordCount" content="8915">
+  <meta itemprop="wordCount" content="9017">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Public streaming query protobuf API">
   <meta name="twitter:description" content="Public streaming query protobuf API Shared fragmentation revision (2026-12-25): Shared fragmentation and frame limits defines one RecordFragment contract for trace spans, stream elements and measure data points, including oversized tags, fields, IDs and schema/control metadata. It adds common server flags and makes max_chunk_bytes a hard data-message ceiling for all three models. Public/native/BydbQL/HTTP/CLI consumers must adopt the shared framing layer; the original response oneof sketches below need its fragment event. This is a proposed protocol change, not implemented behavior. Model selection, ordering, deduplication and completion semantics remain as specified for each model.">
 
 
 
-<link rel="preload" href="/scss/main.min.dfb3d0bd3af587efaacd1ad3c210c88bcb9c39381d65dc8fa4c86a6fda38b924.css" as="style">
-<link href="/scss/main.min.dfb3d0bd3af587efaacd1ad3c210c88bcb9c39381d65dc8fa4c86a6fda38b924.css" rel="stylesheet" integrity="">
+<link rel="preload" href="/scss/main.min.a7a6e19167110e93691c0dfaf3f3fefdd8a7c84525f3d1d6658a646e62037800.css" as="style">
+<link href="/scss/main.min.a7a6e19167110e93691c0dfaf3f3fefdd8a7c84525f3d1d6658a646e62037800.css" rel="stylesheet" integrity="">
 
 
 
@@ -2344,7 +2344,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 9734c8e</div>
+                  <div class="commit-id">Commit Id: 5006472</div>
                 
 
 
@@ -2712,8 +2712,8 @@ execution trace and group status types.</p>
 </span></span></span><span style="display:flex;"><span><span style="color:#57606a">// StreamTrailer is the final application event on successful completion only.
 </span></span></span><span style="display:flex;"><span><span style="color:#cf222e">message</span> <span style="color:#1f2328">StreamTrailer</span> <span style="color:#1f2328">{</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span>  StreamStats stats <span style="color:#0550ae">=</span> <span style="color:#0550ae">1</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
-</span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// Present only when QueryRequest.trace is true. Early cancellation can leave
-</span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// data-node execution traces incomplete; this is diagnostic, not result data.
+</span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// Present only when QueryRequest.trace is true. Reaching the limit can omit
+</span></span></span><span style="display:flex;"><span>  <span style="color:#57606a">// the traces of canceled data-node scans; this is diagnostic, not result data.
 </span></span></span><span style="display:flex;"><span>  common.v1.Trace trace_query_result <span style="color:#0550ae">=</span> <span style="color:#0550ae">2</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span>  StreamCompletion completion <span style="color:#0550ae">=</span> <span style="color:#0550ae">3</span><span style="color:#1f2328">;</span><span style="color:#f6f8fa;background-color:#82071e">
 </span></span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span><span style="color:#f6f8fa;background-color:#82071e">
@@ -2750,6 +2750,10 @@ node failures use the appropriate <code>UNAVAILABLE</code> or <code>INTERNAL</co
 error event competes with the transport status. A consumer accepts a completed
 result only after both a valid trailer and final gRPC OK; a received trailer alone
 cannot hide a subsequent transport failure.</p>
+<p>For execution diagnostics, the shared
+<a href="../shared-fragmentation#execution-diagnostics-limit-cancellation-and-failure">LIMIT, cancellation and failure contract</a>
+applies: only an exhausted result requires every data node&rsquo;s trace, a reached limit
+may omit canceled scans, and a canceled or failed query promises none.</p>
 <p>Rows already delivered before an error form an incomplete result. Clients may
 show them as partial, but must not label the query complete. There is no automatic
 retry or midstream resume after visible output: rerunning can duplicate rows and
@@ -2862,8 +2866,14 @@ timestamp, typed tags, fields and projected nulls. Split a batch between points
 first; if one point still exceeds the effective ceiling, incrementally encode it
 using the <a href="../shared-fragmentation">shared RecordFragment contract</a>. A large tag,
 binary/string field, array or combined collection of small values may cross
-fragments. Oversized schema/projection records use the shared control record kind.
+fragments. Oversized native schema/projection records use the control record kind.
 No tag, field or metadata value must fit the first fragment.</p>
+<p>The record is encoded as a valid <code>DataPoint</code> with timestamp, sid and version
+before tag families and fields, keeping the existing field numbers. A normal
+protobuf decoder accepts the reassembled bytes. Native data-node hops use a
+canonical record with the sort key and timestamp/version/sid/shard first, and
+partial aggregates use a separate native kind that never reaches a public client.
+See the <a href="../shared-fragmentation#measure-integration-contract">measure integration contract</a>.</p>
 <p>Choose replica/version winners and finalize the point before exposing any of its
 fragments. Native partial aggregates retain their internal meaning; transporting
 their bytes incrementally does not make them final public points. A bucket still
@@ -15580,6 +15590,18 @@ No runtime tests or performance measurements are claimed for this design change.
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15596,19 +15618,17 @@ No runtime tests or performance measurements are claimed for this design change.
             
             
             
-            
-            
 
             <div class="item"
                  data-img=""
                  data-poster=""
                  data-link="/events/retire-the-live-demo/"
                  data-starttime=""
-                 data-endtime="2026-12-31T23:59:59Z">
+                 data-endtime="2027-01-15T23:59:59Z">
                 <a href="/events/retire-the-live-demo/">
-                    <h3 class="title">The hosted live demo retires on Dec. 31st, 2026</h3>
+                    <h3 class="title">The hosted live demo is offline</h3>
                     <p class="content-text">
-                        Run the same Showcase on your own machine with the new Showcase skill for AI agents.
+                        The hosted live demo has been shut down. Run the same Showcase on your own machine with the Showcase skill for AI agents.
                     </p>
                 </a>
 
@@ -15618,6 +15638,20 @@ No runtime tests or performance measurements are claimed for this design change.
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             
