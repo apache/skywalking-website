@@ -35,7 +35,7 @@ aggregation over tags, not just fields; an exact COUNT_DISTINCT function; time-b
   <meta itemprop="description" content="Tag Aggregation and Time Bucketing in the Measure Query Engine Status: implemented in 0.12.0. The follow-ups in §10 are still open.
 This document specifies three additions to BanyanDB’s existing measure query engine:
 aggregation over tags, not just fields; an exact COUNT_DISTINCT function; time-bucket grouping — GROUP BY &lt;bucket&gt;, &lt;tags&gt; producing a series, with the bucket width taken from the request or, failing that, from the measure’s interval. They are separable features that share one API surface and one operator, and a dashboard needs all three: (1) and (2) answer “how many distinct things”, (3) answers “over time”.">
-  <meta itemprop="wordCount" content="14202">
+  <meta itemprop="wordCount" content="13967">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Tag Aggregation and Time Bucketing in the Measure Query Engine">
   <meta name="twitter:description" content="Tag Aggregation and Time Bucketing in the Measure Query Engine Status: implemented in 0.12.0. The follow-ups in §10 are still open.
@@ -2350,7 +2350,7 @@ aggregation over tags, not just fields; an exact COUNT_DISTINCT function; time-b
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 5006472</div>
+                  <div class="commit-id">Commit Id: 49b02d7</div>
                 
 
 
@@ -3300,7 +3300,7 @@ them as policy keeps that door visible; describing them as necessity would quiet
 <p>Replicas of a shard hold identical data, so selecting one copy per replica set is the right
 mechanism. It needs two fixes to be correct, because today&rsquo;s deduped unit is neither a shard nor
 a stage.</p>
-<p><strong>(a) Today&rsquo;s partial is per-node, and its shard label is a hint.</strong> <code>computeKey</code>
+<p><strong>(a) Before this design the partial was per-node, and its shard label a hint.</strong> <code>computeKey</code>
 (<code>aggregation.go:523</code>) builds the group key from <code>keyIndices</code> — the group-by tags only — and
 <code>newGroup</code> stamps the group with the shard id of the <em>first row that created it</em>. A node holding
 shards 1 and 2 emits <strong>one</strong> partial for group <code>g</code> covering both, labelled with whichever shard
@@ -3352,7 +3352,8 @@ two-shard partial or keeps two that overlap. Concretely, for a group present in 
 row carried. If <code>n1</code> labels itself <code>s0</code> the answer is right by luck; if it labels itself <code>s1</code>,
 <code>s0</code> is counted twice. Same data, same topology, different answer depending on row order.</p>
 <p>At <code>replicas=0</code> the table collapses to one row, node sets are disjoint, every shard is covered
-exactly once and the dedup never fires — consistent with this not having been observed.</p>
+exactly once and the dedup never fires, except without a <code>GROUP BY</code>, where every partial was
+labelled shard 0.</p>
 <blockquote>
 <p><strong>Fix:</strong> in the map phase, add the shard-id column index to <code>keyIndices</code>. Each emitted row is
 then exactly one shard&rsquo;s contribution, by construction rather than by labelling. The shard is
@@ -3388,27 +3389,13 @@ the stage prepended and the guarantee from (a) that the shard field is exact.</p
 values live on 3 shards emits 3 rows, not <code>shard_num</code> rows. Wire volume is therefore independent
 of cardinality: 1M distinct values cost at most <code>shard_num</code> integers per group.</p>
 <blockquote>
-<p>⚠️ <strong>The fix ships with this work; the investigation runs alongside it.</strong> Both (a) and (b)
-describe today&rsquo;s <code>SUM</code>/<code>COUNT</code>/<code>MEAN</code> reduce, not something <code>COUNT_DISTINCT</code> introduces — so if
-the analysis holds, a replicated cluster (<code>replicas ≥ 1</code>) is already mis-aggregating every
-distributed <code>agg</code> query, silently and non-deterministically.</p>
-<p>That does <strong>not</strong> make it a sequencing blocker. Making the partial per-shard is a small,
-self-contained change that is correct whether or not the defect reproduces today: it costs one
-extra entry in <code>keyIndices</code> and bounded extra partial rows, and it is the precondition that
-makes replica dedup mean what it says. Build it as part of stage 5 rather than waiting on an
-investigation to authorise it.</p>
-<p>Run the experiment in parallel, because its outcome decides something the code change does not
-— whether this is <em>also</em> a live defect that existing deployments need told about:</p>
-<ul>
-<li>stand up 4 data nodes, 4 shards, <code>replicas=1</code>, write a known dataset, and compare
-<code>SUM(value)</code> from a distributed <code>agg</code> query against the same sum computed from a raw
-(non-agg) scan of the same range;</li>
-<li>repeat at <code>replicas=0</code>, where the analysis predicts agreement.</li>
-</ul>
-<p>Divergence at 1 and agreement at 0 confirms it. If it reproduces, the per-shard change is not
-merely a refinement — it is a correctness fix for <code>SUM</code>/<code>COUNT</code>/<code>MEAN</code> that warrants its own
-entry in <code>CHANGES.md</code>, and possibly a patch release, independently of this design. Same code
-either way; a materially different thing to communicate.</p>
+<p><strong>Status:</strong> the experiment (4 data nodes, 4 shards) confirmed (a) for <code>SUM</code>/<code>COUNT</code>/<code>MEAN</code>/<code>MIN</code>/<code>MAX</code>, see
+<a href="https://github.com/apache/skywalking/issues/14495">apache/skywalking#14495</a>: they could be wrong at <code>replicas=1</code>,
+and without a <code>GROUP BY</code> even at <code>replicas=0</code>. All partials are per-shard now,
+except those of index-mode measures, whose rows carry no shard id yet. In a group without replicas in any stage,
+each data node is its own dedup scope: nothing is dropped when a shard moves or a query reads several stages, but
+points that two nodes hold are counted twice. (b) is still open for groups with replicas, and <code>COUNT_DISTINCT</code> still
+keeps only one node&rsquo;s count for a shard that moved, and for an index-mode measure.</p>
 </blockquote>
 <h4 id="composition-and-touch-points">Composition and touch points</h4>
 <p><code>groupKeys</code> above is whatever §7.2 produced — with <code>time_bucket</code> set it is <code>[bucket] ++ tagKeys</code>,
@@ -3774,9 +3761,8 @@ engine, and each new shape&rsquo;s validation lives directly in its analyzer
 <li>
 <p><strong>No new configuration.</strong> <code>COUNT_DISTINCT</code> either pushes down or the request is rejected, so
 there is no flag, no default to choose and no second path to keep warm. The §7.4 per-shard
-partial ships as part of that single path rather than behind a gate, and is correct on its own
-terms; only the question of whether it <em>also</em> fixes a live defect in <code>SUM</code>/<code>COUNT</code> is deferred
-to the parallel experiment.</p>
+partial ships as part of that single path rather than behind a gate, and also fixes the
+other aggregates.</p>
 </li>
 <li>
 <p><strong>Mixed-version clusters.</strong> A liaison that sends a <code>COUNT_DISTINCT</code> request to an older data
@@ -3888,8 +3874,7 @@ single-node and across nodes. Single-node has no sharding, so this is the cheape
 check that the partition arithmetic is right.</li>
 <li><strong>Replicated-topology agreement</strong> (§7.4): the same query and fixture must return the same
 number at <code>replicas=0</code> and <code>replicas=1</code>. This is the regression test the per-shard partial
-exists for, and it is the one that would have caught the defect the 4a experiment is
-investigating — so it belongs in the suite permanently, not just in the investigation.</li>
+exists for (<code>test/integration/distributed/replica_aggregation</code>).</li>
 </ul>
 </li>
 <li><strong>Bucketing needs its own unit coverage</strong>, and two properties matter more than the happy path:
@@ -4018,8 +4003,8 @@ it — otherwise the suite would pass with every bucket collapsed to zero.</p>
       </tr>
       <tr>
           <td>4a</td>
-          <td><strong>Runs in parallel with 5, does not gate it</strong>: the 4-node/<code>replicas=1</code> experiment (§7.4). Its outcome decides whether stage 5&rsquo;s per-shard partial is also a correctness fix for existing <code>SUM</code>/<code>COUNT</code>/<code>MEAN</code> — i.e. whether it needs a <code>CHANGES.md</code> entry and a possible patch release</td>
-          <td>test harness; <code>CHANGES.md</code> if confirmed</td>
+          <td><strong>Done</strong>: the 4-node/<code>replicas=1</code> experiment (§7.4) confirmed the defect for the existing aggregates</td>
+          <td><code>test/integration/distributed/replica_aggregation</code>, <code>CHANGES.md</code></td>
       </tr>
       <tr>
           <td>5</td>
@@ -4056,8 +4041,7 @@ it — otherwise the suite would pass with every bucket collapsed to zero.</p>
 <p>Stages 2–3 (time bucketing) and 4–5 (<code>COUNT_DISTINCT</code>) are independent of each other and both
 build on stage 1. Either pair can ship first; the ordering above front-loads bucketing because it
 is the smaller change and because it exercises the conditional-D2 output schema that stage 5 also
-depends on. Nothing in the table waits on 4a: the per-shard partial it concerns is built in
-stage 5 on its own merits, and 4a only determines how the result is <em>communicated</em>.</p>
+depends on.</p>
 <p>Generated protobuf code is gitignored and rebuilt by <code>make -C api generate</code>. The full gate is
 <code>make pre-push</code>.</p>
 
