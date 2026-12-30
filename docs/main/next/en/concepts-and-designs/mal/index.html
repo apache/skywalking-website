@@ -33,7 +33,7 @@ Meter Analysis Language The meter system provides a functional analysis language
   <meta itemprop="name" content="Meter System -- Analysis Metrics and Meters">
   <meta itemprop="description" content="Meter System – Analysis Metrics and Meters Meter system is a metric streaming process system, which focus on processing and analyzing aggregated metrics data. Metrics from OpenTelemetry, Zabbix, Prometheus, SkyWalking meter APIs, etc., are all statistics, so they are processed by the meter system.
 Meter Analysis Language The meter system provides a functional analysis language called MAL (Meter Analysis Language) that lets users analyze and aggregate meter data in the OAP streaming system. The result of an expression can either be ingested by the agent analyzer, or the OpenTelemetry/Prometheus analyzer.">
-  <meta itemprop="wordCount" content="3438">
+  <meta itemprop="wordCount" content="4171">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Meter System -- Analysis Metrics and Meters">
   <meta name="twitter:description" content="Meter System – Analysis Metrics and Meters Meter system is a metric streaming process system, which focus on processing and analyzing aggregated metrics data. Metrics from OpenTelemetry, Zabbix, Prometheus, SkyWalking meter APIs, etc., are all statistics, so they are processed by the meter system.
@@ -3907,7 +3907,7 @@ Meter Analysis Language The meter system provides a functional analysis language
 
     <li>
         
-            <a href="/docs/main/next/en/guides/claude-code-skills">Claude Code Skills</a>
+            <a href="/docs/main/next/en/guides/claude-code-skills">AI Agent Skills</a>
         
     </li>
 
@@ -4304,7 +4304,7 @@ Meter Analysis Language The meter system provides a functional analysis language
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 7417e5b</div>
+                  <div class="commit-id">Commit Id: 6ee9e14</div>
                 
 
 
@@ -4514,9 +4514,9 @@ instance_trace_count{az=&#34;az-3&#34;} 20
 through different SampleFamily, this aggregation would NOT work.</strong></p>
 <p>In the best practice for this scenario, build the metric with labels that represent each instance/node. Then use the
 <a href="../../api/metrics-query-expression#aggregatelabels-operation">AggregateLabels Operation in MQE</a> to aggregate the metrics.</p>
-<p>This matters most for <code>increase</code>, <code>rate</code> and <code>irate</code>. They compare a counter with its own earlier value, and find that value
-by the labels left after the aggregation. If the aggregation drops the label of the instance/node, all of them share one
-history, and the counter of one is compared with the earlier value of another.</p>
+<p><code>increase</code>, <code>rate</code> and <code>irate</code> compare every received series with its own earlier value, so the counters of two instances never
+mix, see <a href="#how-the-counter-functions-work">How the counter functions work</a>. But when the aggregation drops the label of the
+instance/node, every push still gives a result of its own, and the metric gets the average of the instances and not their sum.</p>
 <hr>
 <h3 id="function">Function</h3>
 <p><code>Duration</code> is a textual representation of a time range. The formats accepted are based on the ISO-8601 duration format {@code PnDTnHnMn.nS}
@@ -4533,11 +4533,98 @@ where a day is regarded as exactly 24 hours.</p>
 <li>&ldquo;-P-6H+3M&rdquo;  &ndash; parses as &ldquo;+6 hours and -3 minutes&rdquo;</li>
 </ul>
 <h4 id="increase">increase</h4>
-<p><code>increase(Duration)</code>: Calculates the increase in the time range.</p>
+<p><code>increase(Duration)</code>: Calculates the increase of a counter in the time range.</p>
 <h4 id="rate">rate</h4>
-<p><code>rate(Duration)</code>: Calculates the per-second average rate of increase in the time range.</p>
+<p><code>rate(Duration)</code>: Calculates the per-second average rate of increase of a counter in the time range.</p>
 <h4 id="irate">irate</h4>
-<p><code>irate()</code>: Calculates the per-second instant rate of increase in the time range.</p>
+<p><code>irate()</code>: Calculates the per-second instant rate of increase of a counter, from its last two values.</p>
+<h4 id="how-the-counter-functions-work">How the counter functions work</h4>
+<p><code>increase</code>, <code>rate</code> and <code>irate</code> are applied to every series as it was received, which is the metric name with all its labels.
+Aggregations, sums, differences and factors work on their results, also when they are written first. So
+<code>requests.sum(['svc']).increase('PT1M')</code> is what PromQL writes as <code>sum by (svc) (increase(requests[1m]))</code>:</p>
+<table>
+  <thead>
+      <tr>
+          <th>Received at</th>
+          <th>pod A</th>
+          <th>pod B</th>
+          <th>increase of A</th>
+          <th>increase of B</th>
+          <th>result</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>10:00</td>
+          <td>1000</td>
+          <td>50000</td>
+          <td>-</td>
+          <td>-</td>
+          <td>nothing is stored</td>
+      </tr>
+      <tr>
+          <td>10:01</td>
+          <td>1060</td>
+          <td>50006</td>
+          <td>60</td>
+          <td>6</td>
+          <td>66</td>
+      </tr>
+      <tr>
+          <td>10:02</td>
+          <td>1120</td>
+          <td>3, restarted</td>
+          <td>60</td>
+          <td>-</td>
+          <td>60</td>
+      </tr>
+      <tr>
+          <td>10:03</td>
+          <td>1180</td>
+          <td>9</td>
+          <td>60</td>
+          <td>6</td>
+          <td>66</td>
+      </tr>
+  </tbody>
+</table>
+<ul>
+<li><strong>The older value</strong> is the one nearest to the start of the range. When the interval of the pushes does not fit the range,
+<code>increase</code> is scaled to the range: a counter that grows by one a second gives <code>increase('PT1M')</code> = 60 with a push every 15 seconds,
+every 45 seconds and every 5 minutes. A series that is not known for the whole range yet gives its growth so far.</li>
+<li><strong>No older value, no result.</strong> The first push of a series stores nothing. Neither does a series that is lower than its older
+value, because its process restarted: it has no result until the range has passed the restart. It is left out of a sum, and the
+other series count. When one bucket of a received histogram is lower, all its buckets are left out. A restart is not noticed
+when the counter has passed its older value again within the range.</li>
+<li><strong>A ratio, a product or a difference needs all series.</strong> It is not stored while a series is left out on either side, as the other
+side can still have the growth of that sender. So when one pod restarts, the error rate of its service pauses until the range
+has passed the restart, for one minute with <code>PT1M</code>, and the request rate goes on without the pod. A ratio or a product is still
+stored as 0 when its left side is 0 and complete.</li>
+<li><strong>A new series among known ones</strong>, such as a status code that appears for the first time, counts from 0 when the function is
+written after the aggregation, as if its sender had sent 0 in every earlier push of the others. When others missed some of these
+pushes, or one arrives after the new series, the two sides of a ratio can start at different times, and the ratio is not exact
+until the range has passed. A function that is written before the aggregation does not know the others, and the first value is
+left out. For example, a service had 10 more requests that took 10 seconds, and in the same minute its first 5 failed ones, which
+took 20 seconds. The average <code>d.sum(['svc']).increase('PT1M') / t.sum(['svc']).increase('PT1M') * 1000</code> is 2,000 ms.
+<code>d.increase('PT1M').sum(['svc']) / t.increase('PT1M').sum(['svc']) * 1000</code> is 1,000 ms.</li>
+<li><strong>A series nobody sends</strong> for one hour, or for twice the range if that is longer, is forgotten.</li>
+<li><strong>Chained functions</strong> are applied one after the other to every received series: <code>r.increase('PT1M').increase('PT5M')</code> tells how
+much more the counter grew in the last minute than in the minute 5 minutes ago. A product, a quotient or a value filter is not
+allowed before the inner function.</li>
+<li><strong>A product or quotient of two metrics and a value filter</strong> work on the results only when they are written after the function.
+Before it, they work on the received values: when <code>r</code> grows from 100 to 106 and <code>t</code> from 10 to 12,
+<code>(r * t).increase('PT1M')</code> is 1272 - 1000 = 272, and <code>r.increase('PT1M') * t.increase('PT1M')</code> is 6 * 2 = 12.</li>
+</ul>
+<p>The metric has to meet these conditions:</p>
+<ul>
+<li><strong>It is a counter</strong>, a total that only grows until its process restarts. Delta sums and delta histograms of OpenTelemetry,
+and metrics with one value for each log or span, already are the increase. Use them without these functions, with
+<a href="#down-sampling-operation"><code>downsampling(SUM)</code></a>.</li>
+<li><strong>Its labels tell the senders apart.</strong> Two senders with the same name and labels are one series, and their values mix. Keep a label of
+the instance or host on the metric.</li>
+<li><strong>A sum over several pods or indices needs them in one push.</strong> If the batch processor of the OpenTelemetry Collector splits a
+scrape (<code>send_batch_max_size</code>), every part gives a sum of its own, and the metric gets their average.</li>
+</ul>
 <h4 id="tag">tag</h4>
 <p><code>tag({allTags -&gt; })</code>: Updates tags of samples. User can add, drop, rename and update tags.</p>
 <h4 id="histogram">histogram</h4>
@@ -4631,7 +4718,7 @@ method chain. Only the additional parameters need to be specified in the MAL exp
 <p>If users want to get the latest time from <code>last_server_state_sync_time_in_seconds</code>:</p>
 <pre tabindex="0"><code>last_server_state_sync_time_in_seconds.tagEqual(&#39;production&#39;, &#39;catalog&#39;).downsampling(LATEST)
 </code></pre><h2 id="metric-level-function">Metric level function</h2>
-<p>They extract level relevant labels from metric labels, then informs the meter-system the level and <a href="https://github.com/apache/skywalking/tree/7417e5b68726fe7ea00e45884262b00750ab76dc/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/Layer.java">layer</a> to which this metric belongs.</p>
+<p>They extract level relevant labels from metric labels, then informs the meter-system the level and <a href="https://github.com/apache/skywalking/tree/6ee9e140b5c60692c66cb13996286afe5d5468f2/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/Layer.java">layer</a> to which this metric belongs.</p>
 <ul>
 <li><code>service([svc_label1, svc_label2...], Layer)</code> extracts service level labels from the array argument, extracts layer from <code>Layer</code> argument.</li>
 <li><code>instance([svc_label1, svc_label2...], [ins_label1, ins_label2...], Layer)</code>, or with a properties extractor <code>instance([svc_label1...], '.', [ins_label1...], '.', Layer, Closure&lt;Map&lt;String, String&gt;&gt; propertiesExtractor)</code> (the two delimiters join the label values), extracts service level labels from the first array argument,
@@ -4646,7 +4733,7 @@ extracts <code>sourceService</code> labels from the first array argument, extrac
 extracts <code>Service</code> labels from the first array argument, extracts <code>Instance</code> labels from the second array argument, extracts <code>ProcessID</code> labels from the fourth and fifth arguments of the source and destination.</li>
 </ul>
 <h2 id="decorate-function">Decorate function</h2>
-<p><code>decorate({ me -&gt; me.attr0 = ...})</code>: Decorate the <a href="https://github.com/apache/skywalking/tree/7417e5b68726fe7ea00e45884262b00750ab76dc/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/meter/MeterEntity.java">MeterEntity</a> with additional attributes.
+<p><code>decorate({ me -&gt; me.attr0 = ...})</code>: Decorate the <a href="https://github.com/apache/skywalking/tree/6ee9e140b5c60692c66cb13996286afe5d5468f2/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/meter/MeterEntity.java">MeterEntity</a> with additional attributes.
 The closure takes the MeterEntity as an argument. This function is used to add additional attributes to the metrics. More details, see <a href="../metrics-additional-attributes">Metrics Additional Attributes</a>.</p>
 <h2 id="closures">Closures</h2>
 <p>A closure (<code>tag</code>, <code>filter</code>, <code>forEach</code>, <code>instance</code>, <code>decorate</code> and a file&rsquo;s <code>filter</code>) is a small Groovy-like language:
@@ -4720,7 +4807,7 @@ match itself in a filter (<code>{ tags -&gt; tags.job =~ /^prod-/ }</code>), or 
 <p>The OAP can load the configuration at bootstrap. If the new configuration is not well-formed, the OAP fails to start up. The files
 are located at <code>$CLASSPATH/otel-rules</code>, <code>$CLASSPATH/meter-analyzer-config</code>, <code>$CLASSPATH/envoy-metrics-rules</code> and <code>$CLASSPATH/zabbix-rules</code>.</p>
 <p>The file is written in YAML format, defined by the scheme described below. Brackets indicate that a parameter is optional.</p>
-<p>A full example can be found <a href="https://github.com/apache/skywalking/tree/7417e5b68726fe7ea00e45884262b00750ab76dc/oap-server/server-starter/src/main/resources/otel-rules/oap.yaml">here</a></p>
+<p>A full example can be found <a href="https://github.com/apache/skywalking/tree/6ee9e140b5c60692c66cb13996286afe5d5468f2/oap-server/server-starter/src/main/resources/otel-rules/oap.yaml">here</a></p>
 <p>Generic placeholders are defined as follows:</p>
 <ul>
 <li><code>&lt;string&gt;</code>: A regular string.</li>
@@ -4778,10 +4865,10 @@ enforcement is not strict, but staying above the reserved band avoids upgrade-ti
 <p>Three other registration paths exist for layers that are <strong>not</strong> specific to a MAL file: an
 operator-managed <code>layer-extensions.yml</code>, a <code>LayerExtension</code> Java SPI for plugin jars, and the
 built-in static fields in <code>Layer.java</code> for distribution layers. See
-<a href="https://github.com/apache/skywalking/tree/7417e5b68726fe7ea00e45884262b00750ab76dc/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/Layer.java"><code>Layer.java</code></a>
+<a href="https://github.com/apache/skywalking/tree/6ee9e140b5c60692c66cb13996286afe5d5468f2/oap-server/server-core/src/main/java/org/apache/skywalking/oap/server/core/analysis/Layer.java"><code>Layer.java</code></a>
 javadoc for the full picture.</p>
 <h2 id="more-examples">More Examples</h2>
-<p>Please refer to <a href="https://github.com/apache/skywalking/tree/7417e5b68726fe7ea00e45884262b00750ab76dc/oap-server/server-starter/src/main/resources/otel-rules/oap.yaml">OAP Self-Observability</a>.</p>
+<p>Please refer to <a href="https://github.com/apache/skywalking/tree/6ee9e140b5c60692c66cb13996286afe5d5468f2/oap-server/server-starter/src/main/resources/otel-rules/oap.yaml">OAP Self-Observability</a>.</p>
 
 </div>
 
@@ -16884,6 +16971,10 @@ javadoc for the full picture.</p>
 
 
 
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -16920,6 +17011,10 @@ javadoc for the full picture.</p>
                     
                 </a>
             </div>
+            
+            
+            
+            
             
             
             

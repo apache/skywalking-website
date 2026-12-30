@@ -33,7 +33,7 @@ One log record per file A file is sent whole: one log record whose body is the f
   <meta itemprop="name" content="OTLP Records">
   <meta itemprop="description" content="OTLP Records What Export over OpenTelemetry sends, for anyone building or checking a receiver: how files become log records, how they travel, the attributes every record carries, and how the metrics are derived.
 One log record per file A file is sent whole: one log record whose body is the file’s bytes, unchanged. A receiver stores it as it was landed, checks its digest at once, and has nothing to put back together. Every {seq, row, block} reference in a round still means what it meant, because a row is a line of the body it names. A skeleton, which takes a landed file’s place when retention removes it, is never sent: the receiver has the file it replaced, or the file was removed before it was sent.">
-  <meta itemprop="wordCount" content="4088">
+  <meta itemprop="wordCount" content="4339">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="OTLP Records">
   <meta name="twitter:description" content="OTLP Records What Export over OpenTelemetry sends, for anyone building or checking a receiver: how files become log records, how they travel, the attributes every record carries, and how the metrics are derived.
@@ -1830,7 +1830,7 @@ One log record per file A file is sent whole: one log record whose body is the f
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 487fa13</div>
+                  <div class="commit-id">Commit Id: 95fc5a7</div>
                 
 
 
@@ -1978,6 +1978,20 @@ logs receiver reads it.</p>
       </tr>
   </tbody>
 </table>
+<p><code>compression</code> is <code>none</code>, the default, or <code>gzip</code>. With <code>gzip</code>, a gRPC call names the encoding and
+carries its message compressed, and an HTTP request carries a compressed body with
+<code>Content-Encoding: gzip</code>, both as OTLP defines them. The request inside is the same, so a receiver
+that unpacks it stores the same files and checks the same digests. A file is sent as text: in one
+measured sample, 324 landed files of 284 MB, gzip left 31% of the bytes. Both limits count bytes
+before they are compressed: <code>batch_bytes</code> the bytes of the files, so a request holds the same files
+either way, and <code>max_bytes_per_minute</code> the whole encoded request. OTLP requires every receiver to
+support gzip, but some still do not. A Go gRPC server that does not import
+<code>google.golang.org/grpc/encoding/gzip</code> answers <code>Unimplemented</code>, and the push fails with nothing
+recorded as sent. The OAP takes compressed requests on both transports. This was measured on the
+OAP&rsquo;s own server classes at commit <code>872b2871</code>, with a Java client, and not on a whole running OAP
+with asz. Its HTTP server, with its OTLP logs handler, answered 200 to a gzip request and read the
+request that was sent, 248,020 bytes carried as 842. Its gRPC server took the same request in a call
+whose encoding was gzip.</p>
 <p><code>headers</code> travel with every request on both transports, as gRPC metadata or as HTTP headers,
 which is where an authorization token goes. A receiver that answers with a partial success,
 saying it rejected some records, has taken the request, and the protocol says not to send it
@@ -2331,11 +2345,12 @@ are counted on the pass line as <code>rejected</code>, the file is marked sent, 
 <code>rejected</code> line for it.</p>
 <h2 id="rate">Rate</h2>
 <p>A first push sends the whole history of the storage root, which can be hundreds of megabytes, as
-fast as the receiver takes it. <code>export.otlp.max_bytes_per_minute</code> caps what goes on the wire: a
-pass waits before a request until a minute&rsquo;s budget, refilled continuously and never holding more
-than a minute&rsquo;s worth, covers the request&rsquo;s encoded size. The budget starts full, so a pass that
-sends a few new files never waits, and a request larger than a minute&rsquo;s budget waits for a full
-one and leaves it empty. Zero, the default, is no limit. <code>asz push</code> still sends everything
+fast as the receiver takes it. <code>export.otlp.max_bytes_per_minute</code> caps the encoded requests, counted
+before they are compressed: a pass waits before a request until a minute&rsquo;s budget, refilled
+continuously and never holding more than a minute&rsquo;s worth, covers the request&rsquo;s encoded size. With
+<code>compression: gzip</code>, a limited push therefore sends less than the limit. The budget starts full, so
+a pass that sends a few new files never waits, and a request larger than a minute&rsquo;s budget waits for
+a full one and leaves it empty. Zero, the default, is no limit. <code>asz push</code> still sends everything
 before it exits, and the pass line&rsquo;s <code>paused=</code> field says how long it waited.</p>
 <p>A pass goes session by session, the session landed first going first: its files, then its
 rounds. A receiver rebuilds a session once it holds both, so during a long first push the sessions
@@ -2359,7 +2374,9 @@ published whole.</p>
 <p>The receiver&rsquo;s limit must cover the largest single request. The OAP accepts 50 MB over gRPC and
 10 MiB over HTTP by default. An OpenTelemetry Collector accepts 4 MiB over gRPC and 20 MiB over
 HTTP unless its receiver is configured otherwise, so its gRPC receiver needs
-<code>max_recv_msg_size_mib</code> raised, as the example in <a href="../../setup/export-otlp#see-what-a-receiver-gets">Export over OpenTelemetry</a> does.</p>
+<code>max_recv_msg_size_mib</code> raised, as the example in <a href="../../setup/export-otlp#see-what-a-receiver-gets">Export over OpenTelemetry</a> does.
+Setting <code>compression: gzip</code> does not get a request under such a limit, because OTLP has a receiver
+apply its limit after decompression too.</p>
 
 </div>
 
@@ -14443,6 +14460,10 @@ HTTP unless its receiver is configured otherwise, so its gRPC receiver needs
 
 
 
+
+
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -14479,6 +14500,10 @@ HTTP unless its receiver is configured otherwise, so its gRPC receiver needs
                     
                 </a>
             </div>
+            
+            
+            
+            
             
             
             
