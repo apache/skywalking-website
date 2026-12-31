@@ -35,7 +35,7 @@ This document is the contract for the shared RCA collection rules and for the fi
   <meta itemprop="description" content="RCA evidence collection: bounded native-log export Status: design — not implemented. Targets 0.13.0. Tracking issue: apache/skywalking#14223, umbrella apache/skywalking#14222.
 This document is the contract for the shared RCA collection rules and for the first collector, native logs. It builds on Data export and import and only describes what changes there. Code references are to main at 3ac4d044.
 1. Summary bydbctl rca collect saves a bounded window of BanyanDB’s self-stored logs (_monitoring_log, stream log) as evidence for a root cause analysis. It is a thin command over the existing exporter: same session, snapshot, Export stream, CSV files, checksums and manifest.json. The exporter gains three optional abilities:">
-  <meta itemprop="wordCount" content="5756">
+  <meta itemprop="wordCount" content="5836">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="RCA evidence collection： bounded native-log export">
   <meta name="twitter:description" content="RCA evidence collection: bounded native-log export Status: design — not implemented. Targets 0.13.0. Tracking issue: apache/skywalking#14223, umbrella apache/skywalking#14222.
@@ -2350,7 +2350,7 @@ This document is the contract for the shared RCA collection rules and for the fi
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: c2527fe</div>
+                  <div class="commit-id">Commit Id: 434b660</div>
                 
 
 
@@ -2735,7 +2735,8 @@ rest of the budget with nothing left out is complete.</p>
 </li>
 <li>
 <p>The first limit that stops a unit ends the reading, also when a later, smaller row would fit. The
-result is then a prefix in reading order, not a sample.</p>
+result is then a prefix in reading order, not a sample. If the same row breaks both limits, <code>rows</code>
+is reported.</p>
 </li>
 <li>
 <p>When a unit ends without being stopped and no budget is left, the client opens no more streams.
@@ -2755,7 +2756,8 @@ any of it, ends with exit <code>3</code> and publishes no manifest; it does not 
 Renaming a temporary file does not count its bytes again. After a unit finishes, the client
 reconciles this counter with the received file sizes, whose size and CRC-32 it already checks.
 <strong>Rows</strong> are counted by the node. The client does not read the CSV to count them; it checks that the numbers agree: <code>rows</code> is the sum of <code>tuple_rows</code> and the sum of
-the row counts the node reports for each file (<code>FileFinished.row_counts</code>, which exists today). A
+the row counts the node reports for each file (<code>FileFinished.row_counts</code>, which exists today). The
+client accepts one file per shard and row counts of the selected stream only. A
 unit with more rows or bytes than it was allowed, or with numbers that do not agree, ends the run
 with exit <code>3</code> and no manifest.</p>
 </li>
@@ -2837,7 +2839,10 @@ covers all shards the node holds for the segment.</p>
 <p><code>undecidable_rows</code> matters because the exporter leaves out a row whose series metadata is missing or
 cannot be decoded, and only adds a warning. The time of such a row is still readable, so only rows
 inside the window count. Such a row might belong to a requested producer, so the unit is not proven
-complete. Reading goes on after it, because it is not a limit.</p>
+complete. Reading goes on after it, because it is not a limit. A row of the selected stream whose
+number of entity values differs from the schema counts as undecidable too.</p>
+<p>If the selected stream is no longer in the schema when a unit is read, the unit fails and the run
+ends with exit <code>3</code>; its rows are never left out silently.</p>
 <ul>
 <li><code>resultCoverage</code> is <code>complete</code> when every relevant unit is complete, else <code>partial</code>.</li>
 <li><code>coveredUntil</code> (<code>covered_until</code> on the issue; the manifest uses camel case) is set only for
@@ -3057,7 +3062,7 @@ uses <code>1</code> for one that is not empty.</p>
       </tr>
       <tr>
           <td><code>1</code></td>
-          <td>invalid flags, more than 64 tuples, <code>_monitoring_log</code> does not exist</td>
+          <td>invalid flags, more than 64 tuples, <code>_monitoring_log</code> or its stream <code>log</code> does not exist</td>
       </tr>
       <tr>
           <td><code>2</code></td>
@@ -15278,6 +15283,8 @@ out of scope.</li>
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15314,6 +15321,8 @@ out of scope.</li>
                     
                 </a>
             </div>
+            
+            
             
             
             

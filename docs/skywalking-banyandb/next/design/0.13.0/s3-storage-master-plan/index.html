@@ -31,7 +31,7 @@
 
   <meta itemprop="name" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta itemprop="description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
-  <meta itemprop="wordCount" content="9464">
+  <meta itemprop="wordCount" content="9855">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB">
   <meta name="twitter:description" content="Lifecycle Stage-Based S3 Storage Offloading for BanyanDB Author: Sruhvx-jpg Status: Proposed / Review Target Components: banyand/backup/lifecycle, banyand/internal/storage, banyand/metadata, pkg/fs/remote/aws, banyand/storage/compactor Issue: apache/skywalking#13989 1. Overview &amp; Context BanyanDB natively organizes data progression through sequential lifecycle stages (resource_opts.stages: e.g., hot → warm → cold), historically routing data across heterogeneous machine tiers via node_selector (NVMe for ingest-heavy Hot nodes, SATA SSD/HDD for Warm/Cold nodes).">
@@ -2344,7 +2344,7 @@
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: c2527fe</div>
+                  <div class="commit-id">Commit Id: 434b660</div>
                 
 
 
@@ -2443,7 +2443,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <li><strong>Native Metadata Architecture</strong>: All group schemas, retention TTLs, and stage definitions are managed 100% within BanyanDB’s native schema repository (<code>banyand/metadata</code>) and node-local configurations with zero external dependencies.</li>
 <li><strong>Strict Lifecycle Staged Scope</strong>: Ingestion, active MemTables, and real-time query paths remain untouched on local NVMe. Offloading activates strictly when closed segments transition into an S3-marked stage. Continuous hot-node streaming offloading is explicitly deferred.</li>
 <li><strong>Cloud-Agnostic <code>CloudStorage</code> Marker</strong>: Adds a clean sub-message (<code>provider</code>, <code>target</code>, <code>identity</code>, <code>prefix</code>) to <code>LifecycleStage</code>. Authenticates via standard ambient IAM roles (AWS SDK v2 default provider chain) with zero plaintext keys stored in schemas.</li>
-<li><strong>Local Cloud Groups Index (<code>cloud_groups_index.json</code>)</strong>: A local on-disk fast-lookup index allows the offloader agent to target only cloud-marked groups directly, skipping non-cloud groups with zero directory traversal overhead.</li>
+<li><strong>Local Cloud Groups Index (<code>cloud_groups_index.json</code>)</strong>: A local on-disk fast-lookup index loaded on every lifecycle cycle so cloud-stage routing resolves <code>(group, cloud_stage)</code> transitions directly while keeping non-cloud groups out of cloud offload traversal (while physical-tier stages continue normal node-to-node migration).</li>
 <li><strong>CRC32C Part Checksums &amp; Anti-PUT Compaction</strong>: Local pre-compaction slashes cloud PUT requests by 90%+. Formal durability requires byte-length match and hardware-accelerated CRC32C checksum verification before local NVMe files are unlinked.</li>
 <li><strong>Thanos-Style Crash Recovery Switch</strong>: Checkpoint tracking (<code>cloud_offload_progress.json</code>) paired with a 3-mode switch (<code>auto</code>, <code>restart</code>, <code>halt-and-alert</code>) ensures unattended Kubernetes pods never hang on interactive prompts after power cuts or restarts.</li>
 <li><strong>Zero-Staging HTTP Range-GET Query Path</strong>: Data nodes never download multi-gigabyte segment archives. Columnar slices (<code>timestamps.bin</code>, <code>fv.bin</code>) stream on demand via an L1 RAM / L2 NVMe block cache (<code>FileCache</code>).</li>
@@ -2523,6 +2523,12 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <ul>
 <li><strong><code>cloud_storage == nil</code></strong>: Standard local physical tier. Data routes across bare-metal data nodes via <code>node_selector: &quot;type=warm&quot;</code> (Hot on NVMe, Warm on SATA SSD).</li>
 <li><strong><code>cloud_storage != nil</code></strong>: Marked cloud stage. The lifecycle agent bypasses data-node gRPC streaming and offloads segment files straight into the designated cloud bucket.</li>
+<li><strong>Stage Resolution Invariants</strong>:
+<ul>
+<li><strong>Cumulative TTL</strong>: Cloud stages still contribute their <code>ttl</code> to accumulated TTL for any subsequent physical stage, matching <code>pub.ResolveStageResourceOpts</code> on data nodes so lifecycle removal cutoffs never fire early.</li>
+<li><strong>Explicit <code>node_selector</code> on Cloud Stages</strong>: Only cloud stages with an empty <code>node_selector</code> are skipped during data-node (<code>pub.ResolveStageResourceOpts</code>) and lifecycle (<code>parseGroup</code>) source-stage matching. If a physical node matches an explicit <code>node_selector</code> on a cloud stage (for example, after <code>UpdateGroup</code> attaches <code>cloud_storage</code> to an existing <code>cold</code> stage), data-node resolution keeps that stage&rsquo;s interval/TTL and lifecycle stage resolution returns no next stage rather than falling back to <code>Stages[0]</code>.</li>
+</ul>
+</li>
 </ul>
 <h4 id="step-3-local-fast-lookup-index-file-cloud_groups_indexjson">Step 3: Local Fast-Lookup Index File (<code>cloud_groups_index.json</code>)</h4>
 <p>To ensure the Cloud Offload Agent never has to traverse the entire catalog or inspect non-cloud group directories, <code>banyand/cloud.IndexService</code> subscribes to <code>schema.KindGroup</code> events on data/standalone nodes and maintains a lightweight local index file (configured via <code>--cloud-groups-index-path</code>, default <code>&lt;property-root-path&gt;/property/cloud/cloud_groups_index.json</code>). Each node must use its own property root, as for its property database; the index directory is created with mode <code>0700</code>.</p>
@@ -2541,7 +2547,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 </span></span><span style="display:flex;"><span><span style="color:#1f2328">}</span>
 </span></span></code></pre></div><ul>
 <li><strong>Lifecycle</strong>: Synced on startup via <code>GroupRegistry().ListGroup</code> and rewritten atomically using <code>pkg/fs.FileSystem.WriteAtomic</code> (temporary file, file sync, rename, parent-directory sync) on every cloud-backed group create/update/delete (skipping disk writes for non-cloud groups). Groups with multiple cloud stages emit one deterministically sorted entry per <code>(group, cloud_stage)</code>.</li>
-<li><strong>Agent Consumption</strong>: On every offload cycle, the agent reads <code>cloud_groups_index.json</code> directly. It immediately targets the exact disk directories of marked groups, skipping 100% of non-cloud groups with zero directory traversal overhead.</li>
+<li><strong>Single-Writer Ownership &amp; Agent Fallback</strong>: <code>IndexService</code> on the data/standalone node is the sole on-disk writer of <code>cloud_groups_index.json</code>. On every lifecycle cycle, the unified lifecycle agent still lists staged groups for physical-tier (<code>node_selector</code>) migrations and reads <code>cloud_groups_index.json</code> read-only to resolve <code>(group, cloud_stage)</code> transitions into the cloud offload path. If the file is missing, unreadable, or momentarily behind live metadata, the agent builds or refreshes an <strong>in-memory</strong> fallback via <code>GroupRegistry().ListGroup</code> + <code>BuildIndex</code> and never writes <code>cloud_groups_index.json</code> or its <code>.tmp</code> sibling, preventing stale overwrites or rename races with <code>IndexService</code>.</li>
 </ul>
 <h4 id="step-4-schema-validation-guardrails">Step 4: Schema Validation Guardrails</h4>
 <p>Before accepting a group creation or schema update (<code>bydbctl group create/apply</code> or schema import), <code>api/validate</code> (<code>validateStageCloudStorage</code>, <code>GroupUpdate</code>), <code>banyand/metadata/schema/property/client.go</code> (<code>UpdateGroup</code>), and <code>pkg/transfer/importer/schemadiff.go</code> (<code>updateRejection</code>) enforce strict policy rules:</p>
@@ -2585,7 +2591,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
       <tr>
           <td style="text-align: left"><strong><code>cloud_groups_index.json</code> Corruption or Deletion</strong></td>
           <td style="text-align: left">Agent cannot read local index.</td>
-          <td style="text-align: left"><code>IndexService</code> always rebuilds from <code>GroupRegistry().ListGroup</code> at data-node startup, including when the file is missing, corrupt, or stale. Runtime recovery by the offload agent is future consumer work; deleting the file does not itself trigger a rebuild.</td>
+          <td style="text-align: left"><code>IndexService</code> rebuilds the on-disk file from <code>GroupRegistry().ListGroup</code> at data-node startup and on cloud-group schema events. If the lifecycle agent sees a missing or corrupt file at runtime, it builds an in-memory fallback without writing to disk so it never races with <code>IndexService</code>.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Invalid IAM Role / Missing Permissions</strong></td>
@@ -2618,14 +2624,16 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <h3 id="2-how-the-design-actually-works-1">2. How the Design Actually Works</h3>
 <h4 id="step-1-stage-resolution-via-fast-lookup-index">Step 1: Stage Resolution via Fast-Lookup Index</h4>
 <ol>
-<li>The lifecycle agent reads the index at the same configured <code>--cloud-groups-index-path</code> (default <code>&lt;property-root-path&gt;/property/cloud/cloud_groups_index.json</code>) on startup and on every scheduled cycle.</li>
-<li>It immediately targets only the groups marked with <code>cloud_storage != nil</code>, bypassing all non-cloud groups with zero directory traversal overhead.</li>
-<li>For each marked group, it inspects local closed segments (<code>seg-YYYYMMDD</code>). When a segment&rsquo;s time boundary exceeds its current stage TTL, the agent branches to the <strong>Agent for Cloud Offloading</strong>.</li>
+<li>On every scheduled lifecycle cycle, the unified lifecycle agent reads the index at <code>--cloud-groups-index-path</code> (default <code>&lt;property-root-path&gt;/property/cloud/cloud_groups_index.json</code>) read-only, refreshing it in memory without writing to disk if missing, unreadable, or lagging live group metadata.</li>
+<li>Ordinary physical-tier stages (<code>cloud_storage == nil</code>) continue through standard <code>node_selector</code> routing. For each staged group whose next stage matches an entry in the loaded <code>GroupsIndex</code> (<code>LookupStage(group, target_stage)</code>), <code>parseGroup</code> bypasses <code>NewStageSelector</code> / <code>QueueClient</code> discovery and routes the group into the cloud offload path, keeping non-cloud groups out of cloud offload traversal.</li>
+<li>For each cloud-routed group, it inspects local closed segments (<code>seg-YYYYMMDD</code>). When a segment&rsquo;s time boundary exceeds its current stage TTL, the agent branches to the <strong>Agent for Cloud Offloading</strong>.</li>
 </ol>
 <h4 id="step-2-pre-upload-part-compaction-default-enabled">Step 2: Pre-Upload Part Compaction (Default: Enabled)</h4>
 <p>To prevent S3 PUT bill shock, the agent runs BanyanDB&rsquo;s native LSM merger locally on the sealed segment before hitting the network:</p>
 <ul>
 <li><strong>Consolidation</strong>: Merges all small, flushed parts in each shard into <strong>one optimized part</strong> per shard.</li>
+<li><strong>Trace Secondary Indexes (<code>sidx</code>)</strong>: For Trace shards, pre-upload compaction MUST co-compact every companion <code>&lt;shard&gt;/sidx/&lt;index_name&gt;/&lt;part_id&gt;</code> part set into <code>&lt;dst&gt;/sidx/&lt;index_name&gt;/&lt;dst_part_id&gt;</code> under the exact same <code>dstPartID</code> as the compacted core part so ordered trace queries remain intact.</li>
+<li><strong>Fault Isolation &amp; Scratch Cleanup</strong>: Opening or merging a corrupt/unreadable local part must convert any panic into a shard-level error and always remove the temporary <code>banyandb-cloud-compact-*</code> scratch directory so one damaged shard never crashes the lifecycle process or starves unrelated groups.</li>
 <li><strong>Cost Reduction</strong>: Slashes S3 PUT requests by 85–95% compared to uploading raw micro-flushes.</li>
 <li><strong>Configurability</strong>: Controlled by <code>--lifecycle-pre-upload-compact=true</code> (Default: <code>true</code>). If disabled by the operator (<code>false</code>), raw parts stream directly to S3 as-is.</li>
 </ul>
@@ -2663,6 +2671,7 @@ When an operator designates a lifecycle stage (e.g., <code>cold</code>) with S3 
 <li><strong><code>auto</code> (Default)</strong>: Inspects checkpointed part files. For files marked completed, verifies remote presence via <code>Stat(ctx, path)</code> (byte size and checksum match). Uncompleted or interrupted file uploads are restarted cleanly from byte 0 via <code>fs.Upload()</code>, while dangling S3 MPU sessions are reaped by the background MPU garbage collector.</li>
 <li><strong><code>restart</code></strong>: Aborts active migrations, deletes any staged uncommitted part files under that segment prefix, clears <code>cloud_offload_progress.json</code>, and restarts migration of the segment fresh from Part 1.</li>
 <li><strong><code>halt-and-alert</code></strong>: Freezes migration on the impacted group, increments the error meter (<code>pkg/meter</code>), and alerts the operator for manual verification via <code>bydbctl</code>.</li>
+<li><strong>Shared Lifecycle <code>progress.json</code> Isolation</strong>: When a cloud-staged group is intentionally skipped or frozen (e.g., pending upload wiring or <code>halt-and-alert</code>), lifecycle&rsquo;s shared <code>progress.json</code> records it in a separate <code>skipped_groups</code> set rather than <code>completed_groups</code> and excludes <code>skipped_groups</code> from <code>AllGroupsNotFullyCompleted</code>. Local cloud segments remain untouched, while <code>progress.json</code> still cleans up at cycle end so ordinary physical-tier groups on the same node continue migrating on subsequent cycles.</li>
 </ul>
 <h4 id="step-5-part-checksum-verification--safe-local-pruning">Step 5: Part Checksum Verification &amp; Safe Local Pruning</h4>
 <p>Formal durability verification is established through a 3-phase CRC32C checksum lifecycle:</p>
@@ -2822,6 +2831,11 @@ $$\text{Segment Upload Duration} &gt; \text{Segment Interval}$$</li>
           <td style="text-align: left"><strong>Local Disk Exhaustion During Pre-Compaction</strong></td>
           <td style="text-align: left">Machine runs out of scratch space before uploading.</td>
           <td style="text-align: left">Pre-compaction streams with bounded memory (128–256 MB buffer ceiling) or writes to a dedicated scratch volume (<code>--lifecycle-scratch-dir</code>) monitored by low-watermark safety checks.</td>
+      </tr>
+      <tr>
+          <td style="text-align: left"><strong>Corrupt Local Part During Pre-Compaction</strong></td>
+          <td style="text-align: left">Truncated or unreadable <code>metadata.json</code> would panic the lifecycle process and leak scratch directories.</td>
+          <td style="text-align: left">Each catalog&rsquo;s <code>CompactParts</code> recovers panics into returned shard errors and <code>compactShardParts</code> removes its temporary scratch directory on error, isolating failure to the affected shard.</td>
       </tr>
       <tr>
           <td style="text-align: left"><strong>Schema Deletion During Migration (Orphan Rows)</strong></td>
@@ -15639,6 +15653,8 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
 
 
 
+
+
 <div class="sky-event-popup">
 
     <div class="sky-pop-modal">
@@ -15675,6 +15691,8 @@ The operator points <code>bydbctl</code> to the surviving S3 bucket:
                     
                 </a>
             </div>
+            
+            
             
             
             
