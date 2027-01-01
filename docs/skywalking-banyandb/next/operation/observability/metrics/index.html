@@ -35,7 +35,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   <meta itemprop="description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
 Scrape source — the FODC proxy. In a cluster deployment, metrics are collected by scraping the FODC proxy /metrics endpoint (see FODC overview), which is the single Prometheus scrape target. The proxy aggregates every BanyanDB node’s metrics and adds per-node identity labels, so all the PromQL below is written for that scheme:
 $job — the Prometheus scrape job for the FODC proxy. $role — the node role, matched via the container_name label (liaison or data). $pod — a BanyanDB node, matched via the pod_name label (the full node identity, e.g. banyandb-data-hot-0). Because the proxy is the only target, the Prometheus-synthesized instance, job, and up labels describe the proxy, not individual BanyanDB nodes — use $role / $pod to scope a query to a node. Original BanyanDB labels (group, kind, method, service, path, operation, remote_node, …) are preserved on every sample. $__rate_interval is the Grafana rate-interval variable. Every expression below carries the {job=~&#34;$job&#34;, container_name=~&#34;$role&#34;, pod_name=~&#34;$pod&#34;} selector; a few liaison-only metrics (the write queue and its sync loop) are pinned with the literal container_name=&#34;liaison&#34; instead.">
-  <meta itemprop="wordCount" content="7808">
+  <meta itemprop="wordCount" content="8414">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Metrics">
   <meta name="twitter:description" content="Metrics BanyanDB exposes metrics for monitoring and analysis.
@@ -1555,6 +1555,14 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
 
     <li>
         
+            <a href="/docs/skywalking-banyandb/next/interacting/bydbctl/schema/diff">Schema Compatibility</a>
+        
+    </li>
+
+    
+
+    <li>
+        
             <a href="/docs/skywalking-banyandb/next/interacting/bydbctl/schema/group">Group</a>
         
     </li>
@@ -2350,7 +2358,7 @@ $job — the Prometheus scrape job for the FODC proxy. $role — the node role, 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 434b660</div>
+                  <div class="commit-id">Commit Id: ff704db</div>
                 
 
 
@@ -3117,7 +3125,7 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
 <p>To recover, find the cause in the log (<code>native: persistence failed</code>), fix the disk, and restart the node so that the index opens again. Rows written in between keep their data but stay without index entries.</p>
 <h3 id="native-index-metrics-reference">Native Index Metrics (reference)</h3>
 <p>Every index of the native engine (the series index of measures, streams and traces, the stream element index, and the property and schema-property stores) updates its own metrics at the event or state change they describe, in the process that owns the index. There is no collector and no polling, so a scrape reads the current values at no extra cost. A healthy index exports <strong>every series below at 0</strong>; a series that is <strong>absent</strong> is unavailable, never healthy. The retired and replaced names in the last table are not exported at all, so do not alert on their absence.</p>
-<p>Owners that share a label set (the shards of a segment) share its series: counters add up, and each gauge is the sum of the shards&rsquo; shares. A shard that closes takes its share out. When the last owner of a label set closes, the series are removed. <strong>Reset scope:</strong> a series is created when its index opens and removed when the last index that reports under the same labels closes, whether by shutdown, rotation or idle reclaim of a segment. A counter therefore restarts at 0 then and after a node restart, which <code>rate()</code> and <code>increase()</code> handle; do not alert on an absolute <code>total_errors</code> value that must survive a segment reclaim. Which indexes report: the series index of measures, streams and traces (labels <code>group</code>, <code>seg</code>), the stream element index (<code>group</code>, <code>seg</code>, shared by the shards of a segment), and the property and schema-property stores (<code>group</code>, <code>shard</code>). The trace secondary index (sidx) is a separate engine with its own metrics and is not covered here, and the short-lived staging indexes of data migrations report nothing.</p>
+<p>Owners that share a label set (the shards of a segment) share its series: counters add up, and each gauge is the sum of the shards&rsquo; shares. A shard that closes takes its share out. When the last owner of a label set closes, the series are removed. <strong>Reset scope:</strong> a series is created when its index opens and removed when the last index that reports under the same labels closes, whether by shutdown, rotation or idle reclaim of a segment. A counter therefore restarts at 0 then and after a node restart, which <code>rate()</code> and <code>increase()</code> handle; do not alert on an absolute <code>total_errors</code> value that must survive a segment reclaim. Which indexes report: the series index of measures, streams and traces (labels <code>group</code>, <code>seg</code>), the stream element index (<code>group</code>, <code>seg</code>, shared by the shards of a segment), and the property and schema-property stores (<code>group</code>, <code>shard</code>). The trace secondary index (sidx) is a separate engine with its own metrics, described in <a href="#trace-secondary-index-sidx-metrics-reference">Trace Secondary Index Metrics</a>, and the short-lived staging indexes of data migrations report nothing.</p>
 <table>
   <thead>
       <tr>
@@ -3255,6 +3263,91 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
       </tr>
   </tbody>
 </table>
+<h3 id="trace-secondary-index-sidx-metrics-reference">Trace Secondary Index (sidx) Metrics (reference)</h3>
+<p>The trace secondary index (<code>banyand/internal/sidx</code>) is a separate engine from the native index above: it stores ordered keys per trace index rule inside every trace shard, and it is not a <code>native.Owner</code>. Each sidx instance reports through its own recorder at the event or snapshot change it measures, with no collector and no polling. The names live in their own scope, <code>banyandb_trace_sidx_*</code>, so they cannot collide with the trace series index (<code>banyandb_trace_storage_inverted_index_*</code>, covered above) or the trace table (<code>banyandb_trace_tst_*</code>). Labels are <code>group</code>, <code>seg</code>, <code>shard</code> and <code>index</code> (the index rule name). As above, a healthy idle instance exports <strong>every series at 0</strong> and a missing series is unavailable, never healthy.</p>
+<p>Instances that share a label set add up, an instance that closes takes its share out, and the series are removed when the last of them closes. A counter therefore restarts at 0 when a segment is closed or reclaimed and after a node restart. sidx has no heap cache, so no cache metric exists, and it has no persistence fault state that refuses writes, so there is no aggregate error counter: each failure kind has its own counter.</p>
+<table>
+  <thead>
+      <tr>
+          <th>Metric</th>
+          <th>Kind</th>
+          <th>Meaning</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td><code>elements_written_total</code></td>
+          <td>counter</td>
+          <td>Elements converted into an in-memory part. Converted is not yet durable: see the flush counters. A node converts only the writes it takes itself, so in a cluster it counts on the liaison, not on data nodes.</td>
+      </tr>
+      <tr>
+          <td><code>synced_parts_total</code>, <code>synced_elements_total</code></td>
+          <td>counter</td>
+          <td>Parts received from another node and published, and the elements in them. A data node in a cluster gets its parts this way, already in files: its write activity is here, and it neither writes nor flushes them, so <code>elements_written_total</code> and the flush counters stay at 0. Every replica counts what it receives.</td>
+      </tr>
+      <tr>
+          <td><code>write_failed_total</code></td>
+          <td>counter</td>
+          <td>Write conversions rejected (an invalid element or timestamp range). Attempts, not elements.</td>
+      </tr>
+      <tr>
+          <td><code>mem_parts</code>, <code>file_parts</code></td>
+          <td>gauge</td>
+          <td>Parts of the published snapshot held in memory and in files.</td>
+      </tr>
+      <tr>
+          <td><code>mem_elements</code>, <code>file_elements</code></td>
+          <td>gauge</td>
+          <td>Elements in those parts. A merge that prunes rows lowers <code>file_elements</code> once its output is published.</td>
+      </tr>
+      <tr>
+          <td><code>mem_part_bytes</code>, <code>file_part_bytes</code></td>
+          <td>gauge</td>
+          <td>Compressed bytes recorded in the part metadata. These come from the parts, not from a directory scan, so they exclude directory overhead and parts that are being written.</td>
+      </tr>
+      <tr>
+          <td><code>flush_finished_total</code>, <code>flushed_parts_total</code>, <code>flush_duration_seconds_total</code></td>
+          <td>counter</td>
+          <td>Flushes that wrote at least one part, the parts they wrote, and their summed duration.</td>
+      </tr>
+      <tr>
+          <td><code>flush_aborted_total</code></td>
+          <td>counter</td>
+          <td>Flushes interrupted by shutdown. Not a failure.</td>
+      </tr>
+      <tr>
+          <td><code>merge_started_total</code></td>
+          <td>counter</td>
+          <td>Merges that started.</td>
+      </tr>
+      <tr>
+          <td><code>merge_finished_total</code>, <code>merge_failed_total</code>, <code>merge_aborted_total</code></td>
+          <td>counter</td>
+          <td>How started merges ended. Aborted is a shutdown. <code>started = finished + failed + aborted + merge_running</code>. Finished means the merged part was written; it is published (and the gauges move) when the table introduces it.</td>
+      </tr>
+      <tr>
+          <td><code>merge_duration_seconds_total</code>, <code>merge_pruned_rows_total</code></td>
+          <td>counter</td>
+          <td>Summed duration of finished merges and the rows their retention predicate removed.</td>
+      </tr>
+      <tr>
+          <td><code>merge_running</code></td>
+          <td>gauge</td>
+          <td>Merges running now.</td>
+      </tr>
+      <tr>
+          <td><code>queries_started_total</code>, <code>queries_finished_total</code>, <code>queries_failed_total</code>, <code>queries_canceled_total</code>, <code>query_duration_seconds_total</code></td>
+          <td>counter</td>
+          <td>Queries (sync, streaming, scan and cursor) by outcome. A trace query ordered by an index rule reads that index through one cursor over several instances, and counts once on each instance it reads, so it can count more than once on one label set. It lasts from the start of the cursor until the index is exhausted or the query releases it, including the time the query spends on other data between two reads, and stopping at a limit finishes it. A caller that cancels or lets its deadline pass is <code>canceled</code>, not <code>failed</code>; a request rejected by validation never started.</td>
+      </tr>
+      <tr>
+          <td><code>active_queries</code></td>
+          <td>gauge</td>
+          <td>Queries running now. A value that only grows is a query that never ended.</td>
+      </tr>
+  </tbody>
+</table>
+<p>The offline tools that open a sidx directly (<code>banyand/cmd/dump</code>, the benchmark fixtures) report nothing, because they pass no metrics.</p>
 <h2 id="data-internal-queue">Data: Internal Queue</h2>
 <p>One panel per queue <strong>operation</strong>, each showing subscribe throughput (<code>started</code>/<code>finished</code>) and p99 latency, broken down by <code>group</code>. These are the subscribe view of the internal queue; the full model is in the <a href="#internal-queue-metrics-reference-queue_sub--queue_pub">queue reference</a>. The four operations are <code>query</code>, <code>file-sync</code>, <code>batch-write</code> and <code>control</code>.</p>
 <p>Each panel uses the same three expressions, with <code>operation</code> pinned to the panel&rsquo;s value (<code>&lt;op&gt;</code> ∈ <code>query</code> | <code>file-sync</code> | <code>batch-write</code> | <code>control</code>):</p>
@@ -3528,6 +3621,7 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
             <li><a href="#index-merge-failures">Index Merge Failures</a></li>
             <li><a href="#index-errors-reference">Index Errors (reference)</a></li>
             <li><a href="#native-index-metrics-reference">Native Index Metrics (reference)</a></li>
+            <li><a href="#trace-secondary-index-sidx-metrics-reference">Trace Secondary Index (sidx) Metrics (reference)</a></li>
           </ul>
         </li>
         <li><a href="#data-internal-queue">Data: Internal Queue</a></li>
@@ -3643,7 +3737,7 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
     </p>
     <div class="">
 
-        <small class="text-color">&copy; 2017 - 2026 The Apache Software Foundation All Rights Reserved</small>
+        <small class="text-color">&copy; 2017 - 2027 The Apache Software Foundation All Rights Reserved</small>
         
 	
     </div>
@@ -3656,6 +3750,22 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
 
     </div>
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -15617,6 +15727,22 @@ decision counter, this is the plugin&rsquo;s proposed row-drop ratio, not the co
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             

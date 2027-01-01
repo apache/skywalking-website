@@ -33,7 +33,7 @@ It reads the derived index, not the payloads. Structure resolution needs identif
   <meta itemprop="name" content="Conversation Assembly">
   <meta itemprop="description" content="Conversation Assembly Assembly turns landed records into the structure defined by the Unified Conversation Model, and appends the result to an append-only chain of immutable rounds.
 It reads the derived index, not the payloads. Structure resolution needs identifiers, not content: removing duplicate records needs record ids, grouping a provider call needs message ids, joining a tool needs tool-use ids, joining a spawn needs agent and run ids. Message text is read only when a conversation is rendered, and only for the records that appear in it.">
-  <meta itemprop="wordCount" content="3522">
+  <meta itemprop="wordCount" content="4021">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Conversation Assembly">
   <meta name="twitter:description" content="Conversation Assembly Assembly turns landed records into the structure defined by the Unified Conversation Model, and appends the result to an append-only chain of immutable rounds.
@@ -1481,6 +1481,14 @@ It reads the derived index, not the payloads. Structure resolution needs identif
 
     <li>
         
+            <a href="/docs/skywalking-ai-sessionizer/next/en/setup/codex">Codex</a>
+        
+    </li>
+
+    
+
+    <li>
+        
             <a href="/docs/skywalking-ai-sessionizer/next/en/setup/claude-code-plugin">Claude Code Plugin</a>
         
     </li>
@@ -1693,6 +1701,22 @@ It reads the derived index, not the payloads. Structure resolution needs identif
 
     
 
+    <li>
+        
+            <a href="/docs/skywalking-ai-sessionizer/next/en/adapters/codex">Codex</a>
+        
+    </li>
+
+    
+
+    <li>
+        
+            <a href="/docs/skywalking-ai-sessionizer/next/en/adapters/codex-glossary">Codex Glossary</a>
+        
+    </li>
+
+    
+
 </ul>
 
         
@@ -1830,7 +1854,7 @@ It reads the derived index, not the payloads. Structure resolution needs identif
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 95fc5a7</div>
+                  <div class="commit-id">Commit Id: eca8122</div>
                 
 
 
@@ -2089,7 +2113,7 @@ Talks and its time range.</p>
 stays under the provider call whose response asked for it. The <code>agent.launch_ack</code> is a separate
 record, and it sits in the run.</p>
 <p>Everything else is a <strong>typed relation</strong> carrying its own correlation quality: <code>starts</code>, <code>reports</code>,
-<code>ends_with</code>, <code>result_of</code>, <code>follows</code>, <code>summarizes</code>, <code>in_segment</code>. Cross-stream flow is never
+<code>ends_with</code>, <code>result_of</code>, <code>follows</code>, <code>summarizes</code>, <code>in_segment</code>, <code>decides</code>. Cross-stream flow is never
 containment, which is what stops a rendered conversation repeating every subagent&rsquo;s work inside its
 parent.</p>
 <p>A tool&rsquo;s request and its own result are not joined by a relation. The tool node references the
@@ -2109,6 +2133,31 @@ launched in the background comes back through a runtime notification instead, wh
 and a batch of children is launched by a result that names the batch rather than answered by one. A
 child that never came back has no <code>result_of</code>. The relation&rsquo;s evidence is the result the call
 received, and the child&rsquo;s <code>agent.output</code> then says its <code>returned_value</code> is observed.</p>
+<p>A runtime can ask a reviewer whether a step may run, and the reviewer can work in a stream of its
+own. The decision is then a <code>control.permission</code> step of that stream, the call is a step of
+another, and no record names both. A <code>decides</code> relation joins them. Two things are known: which
+stream started the reviewer&rsquo;s, and when each record was written. A call that is asked about waits.
+Its request is written, the review runs, and its result is written after the answer. So the call
+is the one of the starting stream whose request is not later than the beginning of the review and
+whose result is not earlier than the decision. The review began when the run the decision lies in
+did, at the earliest record of that run: a reviewer&rsquo;s stream can hold many reviews, each a run. A
+call written while the review ran is not the one asked about, though it waits when the decision is
+made. A decision that lies in no run says nothing of when its review began, and is joined to no
+call. The relation is written only when exactly one such call is found, and its quality is
+<code>strong_inference</code>, never exact: it comes from times. Its evidence is the decision, the request
+and the result. When several calls waited, none is chosen. A call counts only once its result has
+landed, because the two streams land from two sources and one can be ahead of the other. A call
+whose request and result are one record says when it ended and not when it began, so it is not
+read.</p>
+<p>A runtime can ask a person instead, and write the call and what the person decided in one record.
+That record names both ends. The decision is then a <code>control.permission</code> step of the stream the
+call is in, and <code>decides</code> joins it to the call as <code>exact_unique</code>, with that one record as its
+evidence. This is looked for first, since no stream started such a decision&rsquo;s stream for a review.
+A record that holds several calls says which was decided on nowhere, and is joined to none.</p>
+<p>Where the decision is the response of a model, a reviewer&rsquo;s answer, the record is one step: the
+<code>control.permission</code>. Its text is not a <code>message.assistant</code> beside it, or every decision would be
+shown twice. It is still the response, so the last one is the <code>agent.output</code> of the reviewer&rsquo;s
+stream.</p>
 <p>A Segment is a relation rather than a parent. It is a time window and a session outlives many of
 them, so a session cannot sit under a segment in a tree where every node has one parent.</p>
 <h2 id="the-round-chain">The round chain</h2>
@@ -2234,6 +2283,10 @@ prints the number, and only for tool calls and child launches.</p>
       <tr>
           <td><code>epoch_continuation</code></td>
           <td>a reset names a record that is not in the landed data</td>
+      </tr>
+      <tr>
+          <td><code>decided_step</code></td>
+          <td>a permission decision could not be joined to one call. Made in a stream of its own: no call of the stream that started it was waiting for its result from before the review began until the decision, several were, the one that may have been has no result landed, the decision has no time or lies in no run, or nothing names one stream that started it. Made in the record of a call: the record holds several calls, and nothing says which was decided on</td>
       </tr>
   </tbody>
 </table>
@@ -2389,7 +2442,7 @@ values and not a counter.</p>
     </p>
     <div class="">
 
-        <small class="text-color">&copy; 2017 - 2026 The Apache Software Foundation All Rights Reserved</small>
+        <small class="text-color">&copy; 2017 - 2027 The Apache Software Foundation All Rights Reserved</small>
         
 	
     </div>
@@ -2402,6 +2455,22 @@ values and not a counter.</p>
 
     </div>
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -14363,6 +14432,22 @@ values and not a counter.</p>
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             

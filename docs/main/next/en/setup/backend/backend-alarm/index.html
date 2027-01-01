@@ -35,7 +35,7 @@ alerting rules. They define how metrics alerting should be triggered and what co
   <meta itemprop="description" content="Alerting Alerting mechanism measures system performance according to the metrics of services/instances/endpoints from different layers. Alerting kernel is an in-memory, time-window based queue.
 The alerting core is driven by a collection of rules defined in config/alarm-settings.yml. There are three parts to alerting rule definitions.
 alerting rules. They define how metrics alerting should be triggered and what conditions should be considered. hooks. The list of hooks, which should be called after an alerting is triggered. Entity name Defines the relation between scope and entity name.">
-  <meta itemprop="wordCount" content="4129">
+  <meta itemprop="wordCount" content="4613">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Alerting">
   <meta name="twitter:description" content="Alerting Alerting mechanism measures system performance according to the metrics of services/instances/endpoints from different layers. Alerting kernel is an in-memory, time-window based queue.
@@ -4315,7 +4315,7 @@ alerting rules. They define how metrics alerting should be triggered and what co
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 441ef71</div>
+                  <div class="commit-id">Commit Id: 0bcb204</div>
                 
 
 
@@ -4447,6 +4447,10 @@ By default, it works in the same manner as <strong>period</strong>. The same Ala
 The default value is 0, which means immediate recovery notification when the condition becomes false.
 <strong>Notice:</strong> because the alarm will not be triggered again during the silence period, recovery won&rsquo;t be triggered during the silence period after an alarm is fired. It will be in the OBSERVING_RECOVERY state, the recovery will be triggered only after the silence period is over and the condition remains false for the specified observation periods.</li>
 </ul>
+<p>The recovery of an alarm starts only when the condition is false and the period has a value of a newer minute than when the condition was true the last time. When a service, an instance or an endpoint stops reporting before that, its alarm stays open and no recovery is sent, because missing data doesn&rsquo;t show that the problem is gone.
+This also applies when the condition becomes false only because old values have left the window. An update of a minute that was already there doesn&rsquo;t count as new data.
+A recovery that has started is completed after the observation period, also without new data, as long as the window still has values.
+When the window has no values left, OAP removes it. If the entity reports again after that, the earlier alarm doesn&rsquo;t recover, and a new alarm is triggered when the condition is true.</p>
 <p>Such as for a metric, there is a shifting window as following at T7.</p>
 <table>
   <thead>
@@ -5000,6 +5004,55 @@ for rejected credentials, and the messages of that URL are not sent.</p>
 <code>meter_oap_instance_alarm_http_delivery_count</code>, <code>meter_oap_instance_alarm_http_delivery_status_count</code> and
 <code>meter_oap_instance_alarm_http_delivery_latency_percentile</code>, and the OAP
 <a href="../backend-telemetry#grafana-visualization">Grafana dashboards</a> chart the raw series.</p>
+<h2 id="metrics-with-an-implausible-time">Metrics with an implausible time</h2>
+<p>The alarm rules evaluate a metric at the time it carries, which usually comes from the clock of the monitored service.
+Metrics whose time doesn&rsquo;t fit are ignored by the rules:</p>
+<ul>
+<li><strong>Too new</strong>: compared by minute, the metric is two or more minutes ahead of the clock of the OAP server. One minute
+ahead is accepted. So a service whose clock is always two or more minutes ahead gets no alarms.</li>
+<li><strong>Too old</strong>: the metric is before the time window of the rule.</li>
+</ul>
+<p>This only affects alarms. The metrics are still stored and can be queried, unless they are older than the
+<a href="../ttl">TTL</a>.</p>
+<p>When the OAP <a href="../backend-telemetry">telemetry</a> selector is <code>prometheus</code>, these counters show the metrics with such a time:</p>
+<table>
+  <thead>
+      <tr>
+          <th>Metric</th>
+          <th>Labels</th>
+          <th>Meaning</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td><code>alarm_metrics_too_new_total</code></td>
+          <td></td>
+          <td>One increment per metric that is too new. All rules ignore it</td>
+      </tr>
+      <tr>
+          <td><code>alarm_metrics_too_old_total</code></td>
+          <td></td>
+          <td>One increment per metric and rule that ignores it as too old</td>
+      </tr>
+      <tr>
+          <td><code>metrics_persistent_too_new_total</code></td>
+          <td></td>
+          <td>One increment per metric that is too new when it reaches the minute persistence worker, whether an alarm rule matches it or not. It is still stored</td>
+      </tr>
+      <tr>
+          <td><code>metrics_persistent_expired_total</code></td>
+          <td><code>dimensionality</code></td>
+          <td>One increment per metric that is not stored, because it is older than the TTL</td>
+      </tr>
+  </tbody>
+</table>
+<p>These counters count metrics after the initial aggregation of the OAP server, not the telemetry samples it receives. One
+metric can stand for many samples of an entity in a minute.</p>
+<p>If one of the too new counters increases, synchronize the clocks of the monitored services and the OAP servers, for
+example through NTP. The debug log of <code>NotifyHandler</code> names the metrics and the entities the alarm rules ignore.</p>
+<p>The <a href="../dashboards-so11y">OAP self observability dashboard</a> has these metrics as
+<code>meter_oap_instance_alarm_metrics_too_new_count</code>, <code>meter_oap_instance_alarm_metrics_too_old_count</code>,
+<code>meter_oap_instance_metrics_persistent_too_new_count</code> and <code>meter_oap_instance_metrics_persistent_expired_count</code>.</p>
 <h2 id="update-the-settings-dynamically">Update the settings dynamically</h2>
 <p>Since 6.5.0, the alerting settings can be updated dynamically at runtime by <a href="../dynamic-config">Dynamic Configuration</a>,
 which will override the settings in <code>alarm-settings.yml</code>.</p>
@@ -5091,7 +5144,7 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
     [*] --&gt; NORMAL
     NORMAL --&gt; FIRING: Expression true&lt;br/&gt;not in silence period
     
-    FIRING --&gt; SILENCED_FIRING: Expression true&lt;br/&gt;in silence period
+    FIRING --&gt; SILENCED_FIRING: Expression true&lt;br/&gt;in silence period,&lt;br/&gt;or expression false without new data
     FIRING --&gt; OBSERVING_RECOVERY: Expression false&lt;br/&gt;in recovery window or in silence period
     FIRING --&gt; RECOVERED: Expression false&lt;br/&gt;not in recovery window and not in silence period
   
@@ -5104,7 +5157,9 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
 
     RECOVERED --&gt; FIRING: Expression true&lt;br/&gt;not in silence period
     RECOVERED --&gt; NORMAL: Expression false
-</code></pre>
+</code></pre><p>From FIRING and SILENCED_FIRING, the other transitions with <code>Expression false</code> need new data: a value of a newer minute than when the expression was true the last time.
+Without it, the alarm doesn&rsquo;t recover. It can still fire again when the expression is true, with the values that are left.</p>
+
 </div>
 
             </main>
@@ -5162,6 +5217,7 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
             <li><a href="#alarm-delivery-so11y-metrics">Alarm delivery so11y metrics</a></li>
           </ul>
         </li>
+        <li><a href="#metrics-with-an-implausible-time">Metrics with an implausible time</a></li>
         <li><a href="#update-the-settings-dynamically">Update the settings dynamically</a>
           <ul>
             <li><a href="#keys-with-data-types-of-alerting-rule-configuration-file">Keys with data types of alerting rule configuration file</a></li>
@@ -5268,7 +5324,7 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
     </p>
     <div class="">
 
-        <small class="text-color">&copy; 2017 - 2026 The Apache Software Foundation All Rights Reserved</small>
+        <small class="text-color">&copy; 2017 - 2027 The Apache Software Foundation All Rights Reserved</small>
         
 	
     </div>
@@ -5281,6 +5337,22 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
 
     </div>
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -17242,6 +17314,22 @@ the sliding window will be destroyed and re-created, causing the Alarm of this s
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             

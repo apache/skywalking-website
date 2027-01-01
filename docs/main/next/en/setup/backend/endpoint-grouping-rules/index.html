@@ -33,7 +33,7 @@ There are some special cases, especially when REST-style URI is used, where the 
   <meta itemprop="name" content="Group Parameterized Endpoints">
   <meta itemprop="description" content="Group Parameterized Endpoints In most cases, endpoints are detected automatically through language agents, service mesh observability solutions, or meter system configurations.
 There are some special cases, especially when REST-style URI is used, where the application codes include the parameter in the endpoint name, such as putting order ID in the URI. Examples are /prod/ORDER123 and /prod/ORDER456. But logically, most would expect to have an endpoint name like prod/{order-id}. This is a specially designed feature in parameterized endpoint grouping.">
-  <meta itemprop="wordCount" content="1124">
+  <meta itemprop="wordCount" content="1404">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Group Parameterized Endpoints">
   <meta name="twitter:description" content="Group Parameterized Endpoints In most cases, endpoints are detected automatically through language agents, service mesh observability solutions, or meter system configurations.
@@ -4312,7 +4312,7 @@ There are some special cases, especially when REST-style URI is used, where the 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: 441ef71</div>
+                  <div class="commit-id">Commit Id: 0bcb204</div>
                 
 
 
@@ -4404,7 +4404,9 @@ have an endpoint name like <code>prod/{order-id}</code>. This is a specially des
 <li>Endpoint name grouping by OpenAPI definitions.</li>
 <li>Endpoint name grouping by custom configurations.</li>
 </ol>
-<p>Both grouping approaches can work together in sequence.</p>
+<p>Both grouping approaches can work together in sequence. The OpenAPI definitions are tried first.
+The custom configurations are only tried for the endpoints that no definition matches.
+If <a href="../../ai-pipeline/http-restful-uri-pattern">HTTP Restful URI recognition</a> is set up, its patterns are only tried after both.</p>
 <h2 id="endpoint-name-grouping-by-openapi-definitions">Endpoint name grouping by OpenAPI definitions</h2>
 <p>The OpenAPI definitions are documents based on the <a href="https://www.openapis.org/">OpenAPI Specification (OAS)</a>, which is used to define a standard, language-agnostic interface for HTTP APIs.</p>
 <p>SkyWalking now supports <code>OAS v2.0+</code>. It could parse the documents <code>(yaml)</code> and build grouping rules from them automatically.</p>
@@ -4479,8 +4481,22 @@ E.g. <code>/products or /products/inventory</code></li>
 <li>The path with fewer variables.
 E.g. In the case of <code>/products/{var1}/{var2} and /products/{var1}/abc</code>, endpoint name <code>/products/123/abc</code> will match the second one.</li>
 <li>If the paths have the same number of variables, the longest path is matched, and the vars are considered to be <code>1</code>.
-E.g. In the case of <code>/products/abc/{var1} and products/{var12345}/ef</code>, endpoint name <code>/products/abc/ef</code> will match the first one, because <code>length(&quot;abc&quot;) = 3</code> is larger than <code>length(&quot;ef&quot;) = 2</code>.</li>
+E.g. In the case of <code>/products/abc/{var1} and /products/{var12345}/ef</code>, endpoint name <code>/products/abc/ef</code> will match the first one, because <code>length(&quot;abc&quot;) = 3</code> is larger than <code>length(&quot;ef&quot;) = 2</code>.</li>
 </ol>
+<h3 id="variable-in-the-first-level-of-the-path">Variable in the first level of the path</h3>
+<p>A variable can be in any level of the path, including the first one. E.g. <code>/{tenant}/orders/{id}</code> groups <code>GET:/acme/orders/123</code> as <code>GET:/{tenant}/orders/{id}</code>.</p>
+<p>Such a path matches every endpoint of the service that has the same form, including those that are not in the definitions.
+E.g. <code>/{id}</code> groups <code>GET:/123</code> as <code>GET:/{id}</code>, but also <code>GET:/login</code>. To keep <code>GET:/login</code> separate, add the path <code>/login</code> with its method to the definitions.
+It is matched first, because it is the exact path.</p>
+<h3 id="impact-of-changed-endpoint-names">Impact of changed endpoint names</h3>
+<p>The rules apply when OAP receives the data. If you add or change a definition and an endpoint gets another name, only the new data is stored under the new name.
+The same happens when you upgrade OAP from a version before 11.2.0 and a definition has a variable in the first level of a path, because these versions ignored such paths.</p>
+<ul>
+<li>The data stored before is not renamed. The metrics of the endpoint can still be queried under the old name until their <a href="../ttl">TTL</a> is over.</li>
+<li>An <a href="../backend-alarm">alarm rule</a> that selects the endpoint by its old name, e.g. in <code>include-names</code>, doesn&rsquo;t match it anymore. Change the rule to the new name.</li>
+<li>Dashboards and queries that use the old name don&rsquo;t show the new data. Change them to the new name, too.</li>
+<li>All endpoints with the same new name share their metrics. E.g. the metrics of <code>GET:/{id}</code> include the requests to <code>GET:/login</code>, unless <code>/login</code> is in the definitions.</li>
+</ul>
 <h3 id="examples">Examples</h3>
 <p>If we have an OpenAPI definition doc <code>productAPI-v2.yaml</code> in directory <code>serviceB</code>, it will look like this:</p>
 <div class="highlight"><pre tabindex="0" style="background-color:#f7f7f7;-moz-tab-size:4;-o-tab-size:4;tab-size:4;-webkit-text-size-adjust:none;"><code class="language-yaml" data-lang="yaml"><span style="display:flex;"><span><span style="color:#fff">
@@ -4717,7 +4733,7 @@ E.g. In the case of <code>/products/abc/{var1} and products/{var12345}/ef</code>
           <td>default</td>
           <td>default</td>
           <td>true</td>
-          <td><code>GET:/products{id}</code></td>
+          <td><code>GET:/products/{id}</code></td>
       </tr>
       <tr>
           <td><code>GET:/products/123/abc/efg</code></td>
@@ -4753,7 +4769,7 @@ E.g. In the case of <code>/products/abc/{var1} and products/{var12345}/ef</code>
           <td>default</td>
           <td>default</td>
           <td>true</td>
-          <td><code>GET:/products/123</code></td>
+          <td><code>GET:/products/{id}</code></td>
       </tr>
       <tr>
           <td><code>&lt;GET&gt;:/products/123</code></td>
@@ -4836,6 +4852,8 @@ or use <a href="../dynamic-config">Dynamic Configuration</a> to initialize and u
           <ul>
             <li><a href="#how-to-use">How to use</a></li>
             <li><a href="#rules-match-priority">Rules match priority</a></li>
+            <li><a href="#variable-in-the-first-level-of-the-path">Variable in the first level of the path</a></li>
+            <li><a href="#impact-of-changed-endpoint-names">Impact of changed endpoint names</a></li>
             <li><a href="#examples">Examples</a></li>
             <li><a href="#initialize-and-update-the-openapi-definitions-dynamically">Initialize and update the OpenAPI definitions dynamically</a></li>
           </ul>
@@ -4945,7 +4963,7 @@ or use <a href="../dynamic-config">Dynamic Configuration</a> to initialize and u
     </p>
     <div class="">
 
-        <small class="text-color">&copy; 2017 - 2026 The Apache Software Foundation All Rights Reserved</small>
+        <small class="text-color">&copy; 2017 - 2027 The Apache Software Foundation All Rights Reserved</small>
         
 	
     </div>
@@ -4958,6 +4976,22 @@ or use <a href="../dynamic-config">Dynamic Configuration</a> to initialize and u
 
     </div>
     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -16919,6 +16953,22 @@ or use <a href="../dynamic-config">Dynamic Configuration</a> to initialize and u
                     
                 </a>
             </div>
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
             
             
             
