@@ -35,7 +35,7 @@ The API unifies what the storage separates. A single API resource can be backed 
   <meta itemprop="description" content="Storage &amp; File Format This document describes how BanyanDB physically stores data on disk, organized from the API perspective: for each resource a user creates (Measure, Stream, Trace, Property, TopNAggregation), it explains the API surface first, then the storage engine(s) that actually back it.
 The central idea to keep in mind:
 The API unifies what the storage separates. A single API resource can be backed by completely different storage engines. The clearest example is Measure: one schema, one write RPC, one query RPC — but a single boolean flag (index_mode) silently swaps the entire on-disk engine. This document makes those hidden forks explicit.">
-  <meta itemprop="wordCount" content="4614">
+  <meta itemprop="wordCount" content="4939">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:title" content="Storage & File Format">
   <meta name="twitter:description" content="Storage &amp; File Format This document describes how BanyanDB physically stores data on disk, organized from the API perspective: for each resource a user creates (Measure, Stream, Trace, Property, TopNAggregation), it explains the API surface first, then the storage engine(s) that actually back it.
@@ -2358,7 +2358,7 @@ The API unifies what the storage separates. A single API resource can be backed 
   })()
 </script>
 
-                  <div class="commit-id">Commit Id: ff704db</div>
+                  <div class="commit-id">Commit Id: 5898883</div>
                 
 
 
@@ -2677,9 +2677,49 @@ The API unifies what the storage separates. A single API resource can be backed 
 <li>Pre-aggregated <strong>at ingest</strong>: each source write is fed through a streaming flow (tumbling time window + TopN operator). On window flush, the rankings are published as a normal data point into a single shared result measure named <strong><code>_top_n_result</code></strong> (auto-created once per group). Multiple <code>TopNAggregation</code> definitions in a group share this measure, distinguished by a <code>name</code> entity tag.</li>
 <li>Re-ranked <strong>at query</strong> (TopN post-processor merges per-timestamp heaps across blocks/segments) <strong>and at merge</strong> (to keep stored top-N blocks bounded). So the stored data is a <em>candidate set</em>; the final top-N is computed at read time.</li>
 <li>If <code>field_value_sort</code> is unspecified, two processors run (ASC and DESC), distinguished by a <code>direction</code> entity tag.</li>
-<li><strong>Bounded and approximate</strong>: a stored ranking never holds more than <code>counters_number</code> entities. Entities that have left the ranking are not stored, so an earlier ranking of the same window can still show their old value. Raise <code>counters_number</code> for more accuracy, see <a href="../data-model#topnaggregation">TopNAggregation</a>.</li>
+<li><strong>Bounded and approximate</strong>: a stored ranking never holds more than <code>counters_number</code> entities. Entities that have left the ranking are not stored. Raise <code>counters_number</code> for more accuracy, see <a href="../data-model#topnaggregation">TopNAggregation</a>.</li>
 <li>The persisted value is a single opaque binary blob (<code>TopNValue</code>) holding the top entities and their int64 values — one blob per (group, window), not one row per ranked entity.</li>
 </ul>
+<h4 id="one-series-per-group-whichever-liaison-ranked-it">One series per group, whichever liaison ranked it</h4>
+<p>In a cluster, several liaisons can rank parts of the same group, see <a href="../data-model#group-by-tags-and-the-sharding-key">Group-by tags and the sharding key</a>. Their results follow one rule: <strong>all the results of a group are one series, and compaction merges the lists of different liaisons into one list</strong>.</p>
+<ul>
+<li>The series is the rule&rsquo;s name, the direction, the group and the shared parameters. It must never contain a liaison&rsquo;s identity. Otherwise, each liaison, and each restart of one, would create its own series: the lists could never be merged, the number of series would grow with every change of the cluster, and each query would have to read and join all of them.</li>
+<li>Compaction still has to know which list an entry comes from. A liaison always stores its whole list, so its newer list replaces its older one, and an entity that is no longer in it has left the ranking. The lists of different liaisons are merged instead: each entity keeps its newest value, and then the best <code>counters_number</code> entities stay.</li>
+<li>So a row of such a group has the identity of its ranking in the block, in the <code>rankings</code> of its <code>parameters</code> tag. It consists of the liaison&rsquo;s node ID and the time at which its processor started, because a restarted liaison has lost its former list and must not replace it. If a window is opened again after it was dropped from memory, a number is added for the same reason.</li>
+<li>A merged row has the identity, version and number of entries of each ranking in it, so that later compactions can go on in any order.</li>
+</ul>
+<table>
+  <thead>
+      <tr>
+          <th>Row of one window</th>
+          <th><code>rankings</code></th>
+          <th>Entries</th>
+      </tr>
+  </thead>
+  <tbody>
+      <tr>
+          <td>Liaison 1, version 10</td>
+          <td><code>1@start</code></td>
+          <td><code>a=90, b=80</code></td>
+      </tr>
+      <tr>
+          <td>Liaison 1, version 20</td>
+          <td><code>1@start</code></td>
+          <td><code>a=70, c=60</code>; <code>b</code> has left the ranking</td>
+      </tr>
+      <tr>
+          <td>Liaison 2, version 15</td>
+          <td><code>2@start</code></td>
+          <td><code>d=75</code></td>
+      </tr>
+      <tr>
+          <td>All merged</td>
+          <td><code>1@start</code> version 20 with 2 entries, <code>2@start</code> version 15 with 1 entry</td>
+          <td><code>a=70, c=60, d=75</code></td>
+      </tr>
+  </tbody>
+</table>
+<p>Groups that one liaison ranks don&rsquo;t need this, so their rows have no tags in the block.</p>
 <hr>
 <h2 id="4-stream">4. Stream</h2>
 <h3 id="41-the-stream-resource-api">4.1 The Stream resource (API)</h3>
